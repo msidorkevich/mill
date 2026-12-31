@@ -1,6 +1,6 @@
 // Package testenv holds helpers that keep tests from leaving work behind: git that starts
-// no background maintenance, and waiting shells that end on their own and are killed with
-// their test.
+// no background maintenance, git repositories copied from a template, and waiting shells that
+// end on their own and are killed with their test.
 package testenv
 
 import (
@@ -69,22 +69,32 @@ var gitTemplateFiles = map[string]string{
 // goTestDir matches a path in the temporary directory go test builds a test binary in.
 var goTestDir = regexp.MustCompile(`[/\\]go-build\d+[/\\]`)
 
-// gitTemplate writes gitTemplateFiles to a new directory and returns its path. TestMain has no
+// templateDir creates a new directory for a template the tests of this binary share, named
+// after pattern as in os.MkdirTemp; what names the template in errors. TestMain has no
 // cleanup that survives os.Exit, so the directory goes beside the test binary, in the temporary
 // directory go test removes after the run. A binary built by hand (go test -c, a debugger)
 // has no such directory; its template stays in the system's temporary directory.
-func gitTemplate() (string, error) {
+func templateDir(pattern, what string) (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return "", fmt.Errorf("find the test binary to put the git template beside: %w", err)
+		return "", fmt.Errorf("find the test binary to put the %s beside: %w", what, err)
 	}
 	parent := ""
 	if goTestDir.MatchString(exe) {
 		parent = filepath.Dir(exe)
 	}
-	dir, err := os.MkdirTemp(parent, "mill-git-template-")
+	dir, err := os.MkdirTemp(parent, pattern)
 	if err != nil {
-		return "", fmt.Errorf("create the git template: %w", err)
+		return "", fmt.Errorf("create the %s: %w", what, err)
+	}
+	return dir, nil
+}
+
+// gitTemplate writes gitTemplateFiles to a new directory (templateDir) and returns its path.
+func gitTemplate() (string, error) {
+	dir, err := templateDir("mill-git-template-", "git template")
+	if err != nil {
+		return "", err
 	}
 	for name, content := range gitTemplateFiles {
 		path := filepath.Join(dir, name)
