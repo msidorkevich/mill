@@ -5228,6 +5228,87 @@ docs task ticks it and moves it into the goal's section.
   fixes the failing test: it owns `internal/gatecmd/gatecmd_test.go`. Nothing could make the base
   green, so the hold could never clear; the operator fixed the test by hand. A task that owns the
   failing test's file or package, or a goal made to fix the red base, must not be held by it.
+- [ ] Finding 369: the planner left out a dependency that the task's own code needed, and the task
+  spent nine attempts on it. `g188/pipeline-gate-command` queued the pipeline's gates as commands,
+  but only `run-wires-gate-command` made `mill run` execute them, and the plan did not make the
+  first depend on the second. Every gate failed with "RunWork does not run "gate" work; only
+  "ci-fix" and "keeper-gate"" until the budget ran out ($12.60 for an S task). The planner should
+  make a task depend on the task whose code its tests need to run, and a gate failure that names
+  code another task of the goal adds should hold the task for that task instead of retrying.
+- [ ] Finding 370: a retry keeps the base the task was first prepared on. After every dependency
+  of `g188/pipeline-gate-command` had landed and #1522 was on master, the granted attempt 10
+  started on master as it was at 5c2f1d2, hours older, without #1522. A retry of a task whose
+  dependencies have all landed should start from the current base, moving the task's own commits
+  (through rerere and the resolver) first.
+- [ ] Finding 371: there is no way to stop a running attempt. The operator killed the agent of
+  `g188/pipeline-gate-command` attempt 10, and mill at once started attempt 11 on the same base,
+  then 12, until the attempt limit blocked the task (about $1.13 for nothing). `mill task stop
+  <id>` should stop the task's running attempt and leave the task blocked, without starting
+  another.
+- [ ] Finding 372: a newly green branch restarts every other branch's wait for the combined check.
+  Each branch that turns green and overlaps the others makes the next combined check include it,
+  so branches already proven green together wait again (`g188/test-queue-restart` waited for one
+  set, then a bigger one). A new branch should be checked against the set already proven green,
+  and those branches should stay ready.
+- [ ] Finding 373: combined probes run the whole test suite. Each probe runs `check_cmd` over every
+  package, 10 to 20 minutes under load, while a task's gate runs only the packages its change can
+  reach (`scripts/gate-pkgs.sh`). A probe should run the packages the combined change can reach;
+  CI on master still runs everything.
+- [ ] Finding 374: the merge order is not enforced on the forge. `mill/merge-order` is a commit
+  status that GitHub shows but does not require, and a draft can be marked ready by hand, so a
+  person who merges in the wrong order is not stopped. On GitHub mill should tell the operator to
+  make `mill/merge-order` a required status check (branch protection or a ruleset). On Bitbucket a
+  pull request that must wait should get a pull-request task ("merge #N first") that mill resolves
+  when the order allows, with the "no unresolved tasks" merge check on; GitHub task lists do not
+  block a merge, so they cannot do this there.
+- [ ] Finding 375: a merge check merges a dependency's branch after that dependency landed and its
+  branch was deleted. The merge check of `g191/e2e-verifier-sendback` took 54 minutes waiting for a
+  slot; meanwhile #1529 (`g191/blockclear-ci-green`) merged and its branch was deleted, and the
+  check then failed with "merge: mill/g191/blockclear-ci-green - not something we can merge", so
+  the task failed after its verifier had passed. A merge check should skip a dependency that has
+  landed (it is in the base) and re-read the dependencies when it starts.
+- [ ] Finding 376: a red combined verdict does not take back a ready pull request. The combined
+  check found that #1544 (`g191/docs-operator-exits`) and #1545 (`g195/docs-findings-354-364`)
+  conflict in `docs/PROGRESS.md` (culprit #1545), but #1544 had been marked ready before the check
+  ran, both stayed ready, and `mill/merge-order` stayed green on both. The operator merged #1545
+  first and #1544 then had conflicts. A red verdict should turn the pull requests it names back to
+  drafts, or set `mill/merge-order` to pending on them, until a later check is green.
+- [ ] Finding 377: the planner's deep-chain revision and its rule for test packages pull against
+  each other. The rule that tasks running in parallel must not own test files of the same Go
+  package makes the planner chain tasks, and the deep-chain check then counts those chains as
+  unneeded: `g198` came back from its revision still seven levels deep, and removing two
+  dependencies by hand brought new "can run in parallel and both own test files of package
+  internal/cli" warnings. The deep-chain check should not count a dependency that the test-package
+  rule needs, and the revision prompt should say which of the two to give up (for example: give
+  each task its own new test file instead of chaining).
+- [x] Finding 378: a flaky test from the process-tree stop. `TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears`
+  (`internal/host`) failed CI on four unrelated pull requests after #1540 changed how the herdr
+  host stops a worker's tree ("the herdr pane running the worker ... was closed or killed before
+  ..."). Mill re-ran CI each time and, after the second failure, drafted and approved `g200` by
+  itself. Fixed in `g200/fix-flaky-test` (#1558).
+- [ ] Finding 379: a restack's force-push starts the CI workflow twice, and the cancelled run blocks
+  the merge. On #1553 and #1565 GitHub started two `pull_request` runs of `check` within a second;
+  the workflow cancelled one, which leaves cancelled `check` and `scope` runs on the head. GitHub
+  then rates the pull request "unstable" and refuses the merge ("Some checks are not completed
+  yet"), while mill, reading the latest result of each check, says green and marks it ready. The
+  operator re-ran the cancelled run by hand both times. Mill should not mark a pull request ready
+  while a check run on its head is cancelled: it should re-run the cancelled run (the token can),
+  and the workflow should start once per push.
+- [ ] Finding 380: the gate does not run the end-to-end tests, so a run-loop bug is first found by
+  CI. `g198/keeper-regate-commands` passed its gate and its verifier, then CI failed six
+  `internal/cli` end-to-end tests ("waited 15m for g1/c to be restacked and re-published"), which
+  the gate only compiles (`//go:build e2e`). The CI fix then blamed the base, restacked and waited
+  for CI again (finding 246) before an implementer saw the failure: about 45 minutes per miss,
+  twice. The gate should run the end-to-end tests the change can reach, scoped like the rest of
+  its packages.
+- [ ] Finding 381: gates are throttled on the load average, which mixes running and waiting
+  threads. A load of 37 on 8 cores was mostly tests waiting on I/O and processes starting; CPU
+  pressure (`/proc/pressure/cpu`, some avg10) was 80% and IO pressure 25%. A gate should wait for a
+  free slot by CPU pressure where the host has it, not by load.
+- [ ] Finding 382: the tests spend much of the machine starting processes. Under four gates, 44% of
+  the CPU time was system time: test helpers run git, shells and `mill` itself many times per
+  test. Shared fixtures (one template repository copied per test) and fewer subprocesses per test
+  would make every gate cheaper.
 
 ### Later
 
