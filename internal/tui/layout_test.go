@@ -66,10 +66,16 @@ func TestDashboardLayoutWidePanesStackedAtFullWidth(t *testing.T) {
 				t.Errorf("%s frame starts at line %d column %d, want line %d column 0:\n%s",
 					name, rows[name], cols[name], want, screen(m))
 			}
-			// Tasks shares its row with Running now and takes 2/3 of the width.
+			// Tasks shares its row with Running now, right after it on the same line; the
+			// two widths add up to the width.
 			w := width
 			if name == "Tasks" {
-				w = width * 2 / 3
+				rr, rc := fltFind(t, lines, "┌ Running now")
+				if rr != rows["Tasks"] || rc < 1 || rc >= width {
+					t.Errorf("Running now starts at line %d column %d, want line %d and a column in 1..%d:\n%s",
+						rr, rc, rows["Tasks"], width-1, screen(m))
+				}
+				w = rc
 			}
 			if l := []rune(lines[rows[name]]); len(l) < w || l[w-1] != '┐' {
 				t.Errorf("%s frame is not %d columns wide: %q", name, w, string(l))
@@ -115,7 +121,7 @@ func TestDashboardLayoutWideFrameFocusStyles(t *testing.T) {
 		focus: lipgloss.NewStyle().SetString("F:"),
 		blur:  lipgloss.NewStyle().SetString("B:"),
 	}
-	body := func(w, h int) string { return "x" }
+	body := func(w, h int) string { return strings.Repeat("x", 30) } // wide enough for each title
 	panes := []pane{{title: "Goals", body: body}, {title: "Tasks", body: body}, {title: "Needs you", body: body}, {title: "Running now", body: body}}
 	for focus, name := range []string{"Goals", "Tasks", "Needs you", "Running now"} {
 		out := layoutWide(panes, body, nil, 1, focus, 120, 37, st)
