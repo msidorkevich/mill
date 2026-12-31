@@ -104,9 +104,11 @@ type Options struct {
 	// QueueWork, when set, makes a pass queue the CI fixer of a task (its CI failure, or its
 	// gate red after the sync's restack) as store.CommandCIFix work instead of running it;
 	// RunWork runs it later. It also makes a pass queue the local gate of a restacked task
-	// (restack_gate = "local", or the sync's re-gate) as store.CommandKeeperGate work: the moved
-	// branch is recorded, the gate and the re-publish are left to RunWork. False runs the
-	// fixer and the gate inline, in the pass.
+	// (restack_gate = "local", or the sync's re-gate) as a gate command (gatecmd.Queue,
+	// priority 1) on its head: the moved branch is recorded, and a later pass acts on the ended
+	// command (it re-publishes when done, records the gate failure and queues the ci-fix fixer
+	// when failed, queues the gate again when skipped). False runs the fixer and the gate
+	// inline, in the pass (gatecmd.RunSpec).
 	QueueWork bool
 	// Hold, when set, is asked by Combined before it starts and before each probe whether the
 	// host is held (remote unreachable, dark wake). When held, the check does not start, or
@@ -505,6 +507,13 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	// A task skipped because it merged since the snapshot is landed now: the re-check fetched.
 	if err := k.landSkipped(ctx); err != nil {
 		return res, err
+	}
+	// The re-gates earlier passes queued as gate commands: done re-publishes, failed queues the
+	// fixer, skipped is queued again.
+	if k.QueueWork {
+		if err := k.endedGates(ctx); err != nil {
+			return res, err
+		}
 	}
 
 	// KP7 for the branches the sync re-gated: their gate is red, so the fixer runs (or is
@@ -1155,7 +1164,7 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		return k.deferGateToCI(ctx, t, br, r, po)
 	}
 	if !r.agent && k.QueueWork {
-		// The gate and the re-publish are queued keeper work: RunWork runs them.
+		// The gate is a queued gate command; a later pass re-publishes on its end (endedGates).
 		return true, k.queueGate(ctx, t.ID, newHead)
 	}
 	if !r.agent {

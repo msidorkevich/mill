@@ -2,13 +2,15 @@ package keeper
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
 
 	"github.com/msidorkevich/mill/internal/gate"
-	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/gatecmd"
+	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 )
@@ -22,7 +24,7 @@ const (
 )
 
 // gateReasonHead, followed by the full commit id of the recorded head, is the reason of the
-// gate keeper work a pass queues for a restacked task.
+// gate command a pass queues for a restacked task.
 const gateReasonHead = "restacked to "
 
 // QueuedWork is keeper work a pass queued instead of running it. Queued is false when an item
@@ -60,8 +62,12 @@ func (k *keeper) queueCIFix(ctx context.Context, id, reason string) error {
 	return nil
 }
 
-// queueGate queues the local gate of task id, restacked to head, as keeper work and reports
-// it. The new head is recorded already; RunWork gates it and re-publishes the task.
+// gateCmdPriority is the priority of the gate commands the keeper queues: they get a freed
+// gate slot before the task gates of the pipeline.
+const gateCmdPriority = 1
+
+// queueGate queues the local gate of task id, restacked to head, as a gate command and reports
+// it. The new head is recorded already; a later pass acts on the ended command (endedGates).
 func (k *keeper) queueGate(ctx context.Context, id, head string) error {
 	q, err := k.queueGateItem(ctx, id, head)
 	if err != nil {
@@ -71,19 +77,262 @@ func (k *keeper) queueGate(ctx context.Context, id, head string) error {
 	return nil
 }
 
-// queueGateItem queues the gate of task id at head, logs it and returns it.
+// regateInput is the gate command input of the re-gate of task t at head: its check commands
+// in a throwaway worktree at head.
+func (k *keeper) regateInput(t store.Task, head string) gatecmd.Input {
+	return gatecmd.Input{
+		Commit: head, TaskID: t.ID, Root: k.Paths.Root,
+		Cmds:        strx.NonEmpty(append([]string{k.Cfg.CheckCmd}, t.Checks...)),
+		Fingerprint: store.GateFingerprint(k.Cfg.CheckCmd, t.Checks, k.Cfg.GateEnv, k.Cfg.TestReports),
+		Label:       t.ID + " keeper gate",
+	}
+}
+
+// queueGateItem queues the gate of task id at head as a gate command of priority
+// gateCmdPriority, logs it and returns it.
 func (k *keeper) queueGateItem(ctx context.Context, id, head string) (QueuedWork, error) {
 	reason := gateReasonHead + head
-	wid, queued, err := k.Store.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandKeeperGate, TaskID: id, Reason: reason}, k.now())
+	t, err := k.Store.GetTask(ctx, id)
+	if err != nil {
+		return QueuedWork{}, fmt.Errorf("%s: load it to queue its gate at %s: %w", id, strx.Short(head), err)
+	}
+	active, err := k.activeGate(ctx, id, head)
+	if err != nil {
+		return QueuedWork{}, err
+	}
+	if active.ID != 0 {
+		k.claims().Logf("%s: gate already queued (gate command %d)", id, active.ID)
+		return QueuedWork{ID: active.ID, Kind: store.CommandGate, TaskID: id, Reason: active.Reason}, nil
+	}
+	wid, err := gatecmd.Queue(ctx, k.Store, k.regateInput(t, head), gateCmdPriority, reason, k.now())
 	if err != nil {
 		return QueuedWork{}, fmt.Errorf("%s: queue its gate at %s: %w", id, strx.Short(head), err)
 	}
-	if queued {
-		k.claims().Logf("queued gate for %s at %s", id, strx.Short(head))
-	} else {
-		k.claims().Logf("%s: gate already queued (keeper work %d)", id, wid)
+	k.claims().Logf("queued gate for %s at %s (gate command %d)", id, strx.Short(head), wid)
+	return QueuedWork{ID: wid, Kind: store.CommandGate, TaskID: id, Reason: reason, Queued: true}, nil
+}
+
+// activeGate returns the gate command of task id at head that is queued or running; its ID is
+// 0 when there is none.
+func (k *keeper) activeGate(ctx context.Context, id, head string) (store.Command, error) {
+	q, err := k.Store.CommandQueue(ctx)
+	if err != nil {
+		return store.Command{}, fmt.Errorf("%s: read the command queue to find its gate at %s: %w", id, strx.Short(head), err)
 	}
-	return QueuedWork{ID: wid, Kind: store.CommandKeeperGate, TaskID: id, Reason: reason, Queued: queued}, nil
+	for _, c := range q {
+		if c.Kind == store.CommandGate && c.TaskID == id && gateCommit(c) == head {
+			return c, nil
+		}
+	}
+	return store.Command{}, nil
+}
+
+// regateAtHead reports whether a pass with QueueWork leaves task id at head to endedGates: a
+// keeper re-gate (a gate command of priority gateCmdPriority) at head is queued or running, or
+// is the latest one that ended. With restack_gate = "local", a head that moved past its last
+// gate (gate) is left to endedGates too: its re-gate may not be queued yet (a sync queues it
+// in a deferred step, a keeper restack once its parent settles), and endedGates queues it.
+func (k *keeper) regateAtHead(ctx context.Context, id, head, gate string) (bool, error) {
+	if !k.QueueWork || head == "" {
+		return false, nil
+	}
+	if gate != "" && gate != head && !k.Cfg.RestackGateCI() {
+		return true, nil
+	}
+	active, err := k.activeGate(ctx, id, head)
+	if err != nil {
+		return false, err
+	}
+	if active.ID != 0 {
+		return true, nil
+	}
+	last, ok, err := k.Store.LatestFinishedCommand(ctx, store.CommandGate, id)
+	if err != nil {
+		return false, err
+	}
+	return ok && last.Priority >= gateCmdPriority && gateCommit(last) == head, nil
+}
+
+// gateCommit is the commit the gate command c gates, "" when its input names none.
+func gateCommit(c store.Command) string {
+	var in gatecmd.Input
+	if json.Unmarshal(c.Input, &in) != nil {
+		return ""
+	}
+	return in.Commit
+}
+
+// endedGates acts on the re-gates the keeper queued as gate commands (QueueWork), for each
+// verified or published task whose head has not passed a gate: the ended gate command at
+// its head re-publishes a published task when done, or records the gate failure and queues the
+// ci-fix fixer when failed (queueGateFix). A re-gate skipped at the head is queued again,
+// whatever restack_gate says; with restack_gate = "local", a head that never had one is
+// queued too.
+// A task whose parent is about to change is left for its parent's work.
+func (k *keeper) endedGates(ctx context.Context) error {
+	goals, err := k.Store.ListGoals(ctx)
+	if err != nil {
+		return fmt.Errorf("list the goals to act on their ended gate commands: %w", err)
+	}
+	for _, gl := range goals {
+		tasks, err := k.Store.GoalTasks(ctx, gl.ID)
+		if err != nil {
+			return fmt.Errorf("list the tasks of %s to act on their ended gate commands: %w", gl.ID, err)
+		}
+		for _, t := range tasks {
+			if t.Status != store.TaskVerified && !store.IsPublished(t.Status) {
+				continue
+			}
+			if err := k.endedGate(ctx, t); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// endedGate is endedGates for the task t.
+func (k *keeper) endedGate(ctx context.Context, t store.Task) error {
+	br, err := k.Store.GetBranch(ctx, t.ID)
+	if err != nil {
+		return fmt.Errorf("%s: load its branch to act on its gate command: %w", t.ID, err)
+	}
+	head := br.HeadSHA
+	if head == "" || br.GateSHA == "" {
+		return nil
+	}
+	if br.GateSHA == head {
+		return k.republishGated(ctx, t, br)
+	}
+	if active, err := k.activeGate(ctx, t.ID, head); err != nil || active.ID != 0 {
+		return err
+	}
+	if fin, ok, err := k.Store.LatestFinishedCommand(ctx, store.CommandGate, t.ID); err != nil {
+		return err
+	} else if ok && fin.State == store.CommandSkipped && fin.Priority >= gateCmdPriority && gateCommit(fin) == head {
+		// The re-gate queued at the head (a local restack gate or a sync re-gate, whatever
+		// restack_gate says) was skipped: it is still needed.
+		if parent, _, err := k.parentPending(ctx, t.ID, false); err != nil || parent != "" {
+			return err
+		}
+		return k.queueGate(ctx, t.ID, head)
+	}
+	last, ok, err := k.Store.LatestEndedCommand(ctx, store.CommandGate, t.ID)
+	if err != nil {
+		return err
+	}
+	if !ok || last.Priority < gateCmdPriority || gateCommit(last) != head {
+		// No re-gate ended at the head. A keeper restack with restack_gate = "ci" defers to CI
+		// on purpose; with "local", one that was never queued is queued now.
+		if k.Cfg.RestackGateCI() {
+			return nil
+		}
+		if parent, _, err := k.parentPending(ctx, t.ID, false); err != nil || parent != "" {
+			return err
+		}
+		return k.queueGate(ctx, t.ID, head)
+	}
+	if parent, err := k.parentWithWork(ctx, t.ID); err != nil || parent != "" {
+		return err
+	}
+	if last.State == store.CommandFailed {
+		return k.failedGate(ctx, t, last, head)
+	}
+	return k.passedGate(ctx, t, last, head)
+}
+
+// republishGated re-publishes the published task t whose re-gate passed at its head and
+// recorded its gate there (a gate command records the pass it ran), but whose review still
+// shows an older tree: the latest ended gate command at the head is a keeper re-gate, done.
+func (k *keeper) republishGated(ctx context.Context, t store.Task, br store.Branch) error {
+	head := br.HeadSHA
+	if !store.IsPublished(t.Status) || br.PublishedSHA == "" {
+		return nil
+	}
+	last, ok, err := k.Store.LatestEndedCommand(ctx, store.CommandGate, t.ID)
+	if err != nil {
+		return err
+	}
+	if !ok || last.State != store.CommandDone || last.Priority < gateCmdPriority || gateCommit(last) != head {
+		return nil
+	}
+	// The published commit squashes the head: the same tree means the head is published.
+	pubTree, err := gitx.TreeOf(ctx, k.Paths.Root, br.PublishedSHA)
+	if err != nil {
+		return fmt.Errorf("%s: read the tree of its published commit %s to check that its head is published: %w; fetch the review branch and retry", t.ID, strx.Short(br.PublishedSHA), err)
+	}
+	headTree, err := gitx.TreeOf(ctx, k.Paths.Root, head)
+	if err != nil {
+		return fmt.Errorf("%s: read the tree of its head %s to check that it is published: %w", t.ID, strx.Short(head), err)
+	}
+	if pubTree == headTree {
+		return nil
+	}
+	if parent, err := k.parentWithWork(ctx, t.ID); err != nil || parent != "" {
+		return err
+	}
+	return k.passedGate(ctx, t, last, head)
+}
+
+// passedGate records the gate command c, done at head, as the gate of task t and re-publishes
+// t when it is published, as the gate run inline does.
+func (k *keeper) passedGate(ctx context.Context, t store.Task, c store.Command, head string) error {
+	if store.IsPublished(t.Status) {
+		if landed, err := k.landedMeanwhile(ctx, t.ID, "re-publishing it after its gate"); err != nil || landed {
+			return err
+		}
+		var err error
+		if t, err = k.Store.GetTask(ctx, t.ID); err != nil {
+			return fmt.Errorf("load %s to re-publish it after its gate: %w", t.ID, err)
+		}
+	}
+	return k.withClaim(ctx, t.ID, t.Status, func() error {
+		br, err := k.Store.GetBranch(ctx, t.ID)
+		if err != nil {
+			return fmt.Errorf("%s: load its branch to record its gate: %w", t.ID, err)
+		}
+		if br.HeadSHA != head {
+			return nil
+		}
+		if err := k.Store.SetBranchGate(ctx, t.ID, head); err != nil {
+			return fmt.Errorf("record the gate result of %s at %s: %w", t.ID, strx.Short(head), err)
+		}
+		k.claims().Logf("%s: gate passed at %s (gate command %d)", t.ID, strx.Short(head), c.ID)
+		if !store.IsPublished(t.Status) {
+			return nil
+		}
+		return k.republish(ctx, t.ID)
+	})
+}
+
+// failedGate records the red gate of the gate command c, failed at head, and queues the
+// fixer of task t (queueGateFix), unless the fixer of that red gate was queued already.
+func (k *keeper) failedGate(ctx context.Context, t store.Task, c store.Command, head string) error {
+	reason := ciFixReasonGate + head
+	q, err := k.Store.CommandQueue(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: read the command queue to queue the fixer of its red gate: %w", t.ID, err)
+	}
+	for _, w := range q {
+		if w.Kind == store.CommandCIFix && w.TaskID == t.ID {
+			return nil
+		}
+	}
+	if fix, ok, err := k.Store.LatestEndedCommand(ctx, store.CommandCIFix, t.ID); err != nil || (ok && fix.Reason == reason) {
+		return err
+	}
+	g, _, _, err := gatecmd.Result(ctx, k.Store, c.ID)
+	if err != nil {
+		// The gate could not run (no gate host, say) or left no readable result: there is no
+		// red gate to fix. The gate is queued again; the pass goes on.
+		k.claims().Logf("%s: gate command %d at %s failed without a gate result (%q); queuing the gate again", t.ID, c.ID, strx.Short(head), c.Outcome)
+		if parent, _, err := k.parentPending(ctx, t.ID, false); err != nil || parent != "" {
+			return err
+		}
+		return k.queueGate(ctx, t.ID, head)
+	}
+	k.claims().Logf("%s: gate red at %s (gate command %d)", t.ID, strx.Short(head), c.ID)
+	return k.queueGateFix(ctx, t, g)
 }
 
 // syncQueuedGates collects the gates the sync of a pass queues (syncer.Options.QueueGate)
@@ -128,7 +377,7 @@ func (k *keeper) queueGateFix(ctx context.Context, t store.Task, g gate.Result) 
 	})
 }
 
-// RunWork runs the keeper work w, a store.CommandCIFix or store.CommandKeeperGate item that a
+// RunWork runs the keeper work w, a store.CommandCIFix item that a
 // pass with QueueWork queued and that o.Claimer has claimed (store.ClaimCommand): it runs under the claim the
 // work holds, which it neither takes again nor releases. It first checks that the task still
 // needs the fixer: one that landed meanwhile, whose CI is no longer red at its published head
@@ -136,9 +385,6 @@ func (k *keeper) queueGateFix(ctx context.Context, t store.Task, g gate.Result) 
 // Otherwise it runs the fix path a pass runs inline: the CI failure's send-back, restack or
 // re-publish, or the gate fixer and the re-publish of a published task. Whoever runs the work
 // holds an agent slot for it: TryAgent is not asked.
-//
-// A gate item is run as runGateWork says: the gate at the task's recorded head, the
-// re-publish of a published task on green, the fixer on red.
 func RunWork(ctx context.Context, o Options, w store.Command) (WorkOutcome, error) {
 	steps := &stepper{fn: o.Step}
 	defer steps.finish()
@@ -146,8 +392,8 @@ func RunWork(ctx context.Context, o Options, w store.Command) (WorkOutcome, erro
 	o.TryAgent = nil
 	res := newResult()
 	out := WorkOutcome{Result: res}
-	if w.Kind != store.CommandCIFix && w.Kind != store.CommandKeeperGate {
-		return out, fmt.Errorf("run keeper work %d on %s: RunWork does not run %q work; only %q and %q", w.ID, w.TaskID, w.Kind, store.CommandCIFix, store.CommandKeeperGate)
+	if w.Kind != store.CommandCIFix {
+		return out, fmt.Errorf("run keeper work %d on %s: RunWork does not run %q work; only %q", w.ID, w.TaskID, w.Kind, store.CommandCIFix)
 	}
 	if o.Claimer.Owner == "" {
 		return out, fmt.Errorf("run keeper work %d on %s: no claimer; pass the claimer that claimed the work (store.ClaimCommand)", w.ID, w.TaskID)
@@ -159,17 +405,13 @@ func RunWork(ctx context.Context, o Options, w store.Command) (WorkOutcome, erro
 		return out, errors.New("keeper: no pipeline to run the fixer with")
 	}
 	k := &keeper{Options: o, upstream: o.Cfg.Remote + "/" + o.Cfg.BaseBranch, res: &res, recheck: &mergeRecheck{}, fanInBad: map[string]bool{}}
-	run, what := k.runCIFixWork, "CI fixer"
-	if w.Kind == store.CommandKeeperGate {
-		run, what = k.runGateWork, "gate"
-	}
-	ran, why, err := run(ctx, w)
+	ran, why, err := k.runCIFixWork(ctx, w)
 	out = WorkOutcome{Ran: ran, Outcome: why, Result: res}
 	if err != nil {
 		return out, fmt.Errorf("keeper work %d (%s on %s): %w", w.ID, w.Kind, w.TaskID, err)
 	}
 	if !ran {
-		k.claims().Logf("%s: queued %s not run: %s", w.TaskID, what, why)
+		k.claims().Logf("%s: queued CI fixer not run: %s", w.TaskID, why)
 	}
 	return out, nil
 }
@@ -265,46 +507,6 @@ func (k *keeper) runGateFixWork(ctx context.Context, t store.Task, head string) 
 	return true, fmt.Sprintf("ran the fixer for the red gate at %s; not fixed", strx.Short(head)), nil
 }
 
-// runGateWork checks that task w.TaskID still needs the gate work w and runs it: the gate at
-// its recorded head, then the re-publish of a published task when it is green, or the fixer
-// when it is red, as a pass runs them inline. One that landed, whose head moved from the one
-// the item names, or whose parent has keeper work queued or running (the parent is about to
-// change, and its change restacks the task again) is left alone. It reports whether it ran
-// and what it did, or why it did not.
-func (k *keeper) runGateWork(ctx context.Context, w store.Command) (ran bool, outcome string, err error) {
-	id := w.TaskID
-	head, ok := strings.CutPrefix(w.Reason, gateReasonHead)
-	if !ok {
-		return false, "", fmt.Errorf("reason %q does not name a restacked head (%q); the item was not queued by a keeper pass", w.Reason, gateReasonHead)
-	}
-	t, err := k.Store.GetTask(ctx, id)
-	if err != nil {
-		return false, "", fmt.Errorf("load %s to run its gate: %w", id, err)
-	}
-	if t.Status == store.TaskLanded {
-		return false, "the task landed meanwhile", nil
-	}
-	if parent, err := k.parentWithWork(ctx, id); err != nil || parent != "" {
-		return false, fmt.Sprintf("its parent %s has keeper work queued or running and is about to change", parent), err
-	}
-	if store.IsPublished(t.Status) {
-		if landed, err := k.landedMeanwhile(ctx, id, "running its gate"); err != nil {
-			return false, "", err
-		} else if landed {
-			return false, "the task landed meanwhile", nil
-		}
-		if t, err = k.Store.GetTask(ctx, id); err != nil {
-			return false, "", fmt.Errorf("load %s to run its gate: %w", id, err)
-		}
-	}
-	outcome = fmt.Sprintf("the task is busy or changed meanwhile (it was %s)", t.Status)
-	err = k.withClaim(ctx, id, t.Status, func() error {
-		ran, outcome, err = k.gateWork(ctx, t, head)
-		return err
-	})
-	return ran, outcome, err
-}
-
 // parentWithWork returns a dependency of task id that has keeper work queued or running, ""
 // when none has.
 func (k *keeper) parentWithWork(ctx context.Context, id string) (string, error) {
@@ -327,56 +529,4 @@ func (k *keeper) parentWithWork(ctx context.Context, id string) (string, error) 
 		}
 	}
 	return "", nil
-}
-
-// gateWork gates the claimed task t at its recorded head if that is still head, and
-// re-publishes a published task on green or runs the fixer on red.
-func (k *keeper) gateWork(ctx context.Context, t store.Task, head string) (bool, string, error) {
-	if t.Status != store.TaskVerified && !store.IsPublished(t.Status) {
-		return false, fmt.Sprintf("the task is %s, not verified or published", t.Status), nil
-	}
-	br, err := k.Store.GetBranch(ctx, t.ID)
-	if err != nil {
-		return false, "", fmt.Errorf("%s: load its branch to run its gate: %w", t.ID, err)
-	}
-	if br.HeadSHA != head {
-		return false, fmt.Sprintf("its head moved from %s, where the gate was queued, to %s", strx.Short(head), strx.Short(br.HeadSHA)), nil
-	}
-	wasPublished := store.IsPublished(t.Status)
-	if err := k.claims().Activity(ctx, t.ID, "waiting for gate"); err != nil {
-		return false, "", err
-	}
-	po, actErr := k.gateOptions(ctx, t.ID)
-	g, err := k.gateAtHead(ctx, ctx, po, t, br)
-	if *actErr != nil {
-		return true, "", *actErr
-	}
-	var flaky *publish.FlakyGateError
-	if errors.As(err, &flaky) {
-		return true, fmt.Sprintf("the gate at %s was flaky; the task is held", strx.Short(head)), k.claims().Hold(ctx, t, flaky)
-	}
-	if err != nil {
-		return true, fmt.Sprintf("the gate at %s could not run; the task is blocked", strx.Short(head)),
-			k.claims().Block(ctx, t.ID, fmt.Sprintf("keeper: the gate could not be re-run after the rebase: %v", err))
-	}
-	if !g.Passed {
-		fixed, err := k.fix(ctx, t, g, wasPublished)
-		if err != nil {
-			return true, "", err
-		}
-		if fixed {
-			return true, fmt.Sprintf("the gate was red at %s; ran the fixer, fixed", strx.Short(head)), nil
-		}
-		return true, fmt.Sprintf("the gate was red at %s; ran the fixer, not fixed", strx.Short(head)), nil
-	}
-	if err := k.Store.SetBranchGate(ctx, t.ID, head); err != nil {
-		return true, "", fmt.Errorf("record the gate result of %s at %s: %w", t.ID, strx.Short(head), err)
-	}
-	if !wasPublished {
-		return true, fmt.Sprintf("the gate passed at %s", strx.Short(head)), nil
-	}
-	if err := k.republish(ctx, t.ID); err != nil {
-		return true, "", err
-	}
-	return true, fmt.Sprintf("the gate passed at %s; re-published", strx.Short(head)), nil
 }

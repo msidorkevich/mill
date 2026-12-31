@@ -14,6 +14,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/pipeline"
@@ -48,6 +49,8 @@ type env struct {
 	wt   string
 	base string // the commit the task started from
 	head string // the task's head before the pass
+	// gates runs the gate commands the keeper queues (keeperGateExecutor).
+	gates gatecmd.Deps
 }
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -150,9 +153,40 @@ func setupWith(t *testing.T, checkCmd string, script runner.Script, more ...task
 	out := &bytes.Buffer{}
 	h := host.NewExec()
 	p := &pipeline.Pipeline{RestackGate: publish.RestackGate, Store: s, Runner: fake, Host: h, Cfg: cfg, Paths: paths, Home: t.TempDir(), Out: out}
+	o := Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Pipeline: p, Out: out}
 	return &env{
-		o:    Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Pipeline: p, Out: out},
+		o:    o,
 		fake: fake, out: out, root: root, bare: bare, wt: wt, base: base, head: head,
+		gates: keeperGateExecutor(o),
+	}
+}
+
+// keeperGateExecutor is what runs the gate commands a pass with QueueWork queues, as the
+// gate executor of `mill run` does: gatecmd.RunQueued with o's store, config and repository.
+func keeperGateExecutor(o Options) gatecmd.Deps {
+	return gatecmd.Deps{Store: o.Store, Config: func() config.Config { return o.Cfg }, Paths: o.Paths, Host: o.Host}
+}
+
+// runGates claims and runs every queued gate command, as the gate executor would, and returns
+// what each did.
+func (e *env) runGates(t *testing.T) []gatecmd.Outcome {
+	t.Helper()
+	ctx := context.Background()
+	c := store.NewClaimer("gate")
+	var outs []gatecmd.Outcome
+	for {
+		cmd, ok, err := e.o.Store.ClaimCommand(ctx, c, time.Unix(0, 0), store.ClaimFilter{Kinds: []string{store.CommandGate}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			return outs
+		}
+		out, err := gatecmd.RunQueued(ctx, e.gates, cmd)
+		if err != nil {
+			t.Fatalf("run gate command %d: %v", cmd.ID, err)
+		}
+		outs = append(outs, out)
 	}
 }
 

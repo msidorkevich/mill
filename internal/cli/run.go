@@ -873,6 +873,13 @@ func (l *passLoop) waitQueued() {
 	}
 }
 
+// gateEnded starts a keeper pass after a gate command on a task ended, as a merge check does
+// (afterCheck): the pass re-publishes a task whose re-gate passed, or records the failure and
+// queues the fixer of one whose re-gate failed.
+func (r *runKeeperStep) gateEnded(ctx context.Context) {
+	r.passing.kick(ctx, r.checkPass)
+}
+
 // checkPass runs the pass a merge check started, unless the step is stopped, and records what
 // it did (recordPass).
 func (r *runKeeperStep) checkPass(ctx context.Context) {
@@ -1806,6 +1813,9 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		return keeper.Options{Store: s, Cfg: c, Config: r.live, Paths: paths, Host: p.Host, Pipeline: p, Out: out,
 			Stderr: env.Stderr, MaxParallelGates: c.MaxParallelGates, Claimer: kwClaimer, Sleep: env.FetchSleep}
 	}}
+	if r.keep != nil {
+		kw.gateEnded = r.keep.gateEnded
+	}
 	// Only the run runs gate commands (it holds the run lock): `mill keep --watch` never claims
 	// them. The gate host is selected at the first one.
 	var gateHost struct {
@@ -1913,6 +1923,9 @@ type runCommand struct {
 	// gates, when set, makes the queue run gate commands (gatecmd.RunQueued) with the deps it
 	// returns; nil leaves them queued, as `mill keep --watch` does.
 	gates func() (gatecmd.Deps, error)
+	// gateEnded, when set, is called once a gate command on a task ended: the keeper queues its
+	// re-gates as gate commands and acts on their end (re-publish, fixer) in its next pass.
+	gateEnded func(ctx context.Context)
 
 	mu    sync.Mutex
 	freed map[string]bool // goals a retry-held item gave a held task's status back in
@@ -1986,7 +1999,7 @@ func stepCommand(env Env, s *store.Store, paths project.Paths, step *runKeeperSt
 		c := env.liveConfig()
 		return keeper.Options{Store: s, Cfg: c, Config: env.liveConfig, Paths: paths, Host: step.p.Host, Pipeline: step.p,
 			Out: out, Stderr: env.Stderr, MaxParallelGates: c.MaxParallelGates, Claimer: claimer, Sleep: env.FetchSleep}
-	}}
+	}, gateEnded: step.gateEnded}
 }
 
 // keeperWorkClaimer is the claimer the queued keeper work of command (run, keep) is claimed
@@ -2029,10 +2042,19 @@ func (w *runCommand) RunResult(ctx context.Context, item store.Command) (string,
 		return "", "", fmt.Errorf("gate command %d: %w", item.ID, err)
 	}
 	o, err := gatecmd.RunQueued(ctx, d, item)
+	defer w.endedGate(ctx, item)
 	if err != nil {
 		return "", "", err
 	}
 	return "", "", fmt.Errorf("gate %s: %s: %w", o.Status, o.Reason, scheduler.ErrCommandSkipped)
+}
+
+// endedGate tells w.gateEnded that gate command item ended, unless it has no task or ctx
+// ended (an interrupted command stays running).
+func (w *runCommand) endedGate(ctx context.Context, item store.Command) {
+	if w.gateEnded != nil && item.TaskID != "" && ctx.Err() == nil {
+		w.gateEnded(ctx)
+	}
 }
 
 // RunOutcome runs the claimed item (scheduler.OutcomeRunner). A retry-held item's outcome is
