@@ -2,7 +2,6 @@ package keeper
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -35,7 +34,7 @@ func rpcStore(t *testing.T, path string) *store.Store {
 	return s
 }
 
-func TestRunProcessClaimKeeperCombinedIsAlive(t *testing.T) {
+func TestRunProcessClaimTakenDuringCombinedGateDefersTheCheck(t *testing.T) {
 	t.Parallel()
 	l := newClaimActivityLatch(t)
 	e := combinedSetup(t, l.script(), []string{"a", "b"}, nil)
@@ -51,42 +50,36 @@ func TestRunProcessClaimKeeperCombinedIsAlive(t *testing.T) {
 		done <- result{res, err}
 	}()
 
+	// While the probe's gate runs the combined check holds no claim, so `mill run g81` can
+	// claim a ready branch; the check then finds it busy when it acts on the verdict.
 	l.wait(t)
 	ctx := context.Background()
 	observer := rpcStore(t, e.o.Paths.DB)
 	claims, claimsErr := observer.ClaimedTasks(ctx)
 	other := store.NewClaimerFor("run", rpcArgs)
-	busyErrs := map[string]error{}
-	for _, id := range e.ids {
-		busyErrs[id] = observer.ClaimTasks(ctx, other, []string{id})
-	}
+	claimErr := observer.ClaimTasks(ctx, other, []string{e.ids[0]})
 	l.open(t)
 	r := <-done
-	if r.err != nil || !r.res.Ran || !r.res.Passed {
-		t.Fatalf("Combined = %+v, %v\n%s", r.res, r.err, e.out)
-	}
 	if claimsErr != nil {
 		t.Fatalf("ClaimedTasks: %v", claimsErr)
 	}
-	for _, id := range e.ids {
-		c, ok := claims[id]
-		if !ok || c.Owner != e.o.Claimer.Owner || c.Command != "run" || c.Activity != "keep: combined check" {
-			t.Fatalf("live claim on %s during the combined check = %+v (present %v), want run by %s with activity keep: combined check",
-				id, c, ok, e.o.Claimer.Owner)
-		}
-		var busy *store.BusyError
-		if err := busyErrs[id]; !errors.As(err, &busy) {
-			t.Fatalf("ClaimTasks(%s) by another claimer = %v, want *store.BusyError", id, err)
-		}
-		if !strings.HasSuffix(busy.Doing, ": keep: combined check") {
-			t.Fatalf("BusyError on %s says %q, want it to end with the activity keep: combined check", id, busy.Doing)
-		}
+	if len(claims) != 0 {
+		t.Fatalf("claims while the combined check's gate runs = %+v, want none", claims)
+	}
+	if claimErr != nil {
+		t.Fatalf("ClaimTasks(%s) by another claimer during the gate = %v, want it free", e.ids[0], claimErr)
+	}
+	if r.err != nil || r.res.Passed || !strings.Contains(r.res.Deferred, e.ids[0]+" is busy") {
+		t.Fatalf("Combined = %+v, %v, want it deferred on busy %s\n%s", r.res, r.err, e.ids[0], e.out)
 	}
 	after, err := observer.ClaimedTasks(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(after) != 0 {
-		t.Fatalf("claims left after the combined check: %+v", after)
+	if c, ok := after[e.ids[0]]; len(after) != 1 || !ok || c.Command != "run" {
+		t.Fatalf("claims after the combined check = %+v, want only the other claimer's on %s", after, e.ids[0])
+	}
+	if err := observer.ReleaseClaims(ctx, other, []string{e.ids[0]}); err != nil {
+		t.Fatal(err)
 	}
 }

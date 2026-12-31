@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gatecmd"
+	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/sleepwatch"
@@ -65,6 +67,28 @@ func chInjectSleep(t *testing.T) *chSleepClock {
 	return clk
 }
 
+// chRunGateQueue runs the queued gate commands of s, as `mill run` does, until the test ends
+// or ctx ends. A keeper pass driven directly (runKeeperStep.checkPass) queues its combined
+// check's probe as a gate command and waits for it.
+func chRunGateQueue(t *testing.T, ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths) {
+	t.Helper()
+	execCtx, stopExec := context.WithCancel(ctx)
+	execDone := make(chan error, 1)
+	exec := &gatecmd.Executor{
+		Deps: gatecmd.Deps{Store: s, Config: func() config.Config { return cfg }, Paths: paths, Host: host.NewExec(),
+			Home: t.TempDir()},
+		Claimer: store.NewClaimer("gate-executor"),
+		Poll:    groupBPoll,
+	}
+	go func() { execDone <- exec.Run(execCtx) }()
+	t.Cleanup(func() {
+		stopExec()
+		if err := <-execDone; err != nil {
+			t.Errorf("gate executor: %v", err)
+		}
+	})
+}
+
 // Not parallel: it replaces combinedSleepWatch, so no parallel test sees a slept machine.
 func TestCombinedHoldDefersRunMergeTickWhileUnreachable(t *testing.T) {
 	chInjectSleep(t) // the machine stays awake
@@ -83,6 +107,8 @@ func TestCombinedHoldDefersRunMergeTickWhileUnreachable(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := testenv.HangContext(t)
+	// The combined check queues its probe as a gate command: run the queue as `mill run` does.
+	chRunGateQueue(t, ctx, s, cfg, paths)
 
 	chHoldUnreachable(t, root)
 	step.checkPass(ctx)

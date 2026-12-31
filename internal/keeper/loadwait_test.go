@@ -99,7 +99,7 @@ func (p *claimWatchProbe) Load1() (float64, error) {
 	return p.Probe.Load1()
 }
 
-func TestLoadWaitCombinedCheckShowsTheWaitOnTheClaims(t *testing.T) {
+func TestLoadWaitCombinedCheckHoldsNoClaimWhileItsGateWaits(t *testing.T) {
 	t.Setenv(config.MaxLoadEnv, "")
 	maxLoad := 2.0
 	e := combinedSetup(t, "true", []string{"a", "b"}, nil)
@@ -122,17 +122,15 @@ func TestLoadWaitCombinedCheckShowsTheWaitOnTheClaims(t *testing.T) {
 	}
 	probe.mu.Lock()
 	defer probe.mu.Unlock()
-	// Reading 1 starts the wait, 2 sees the wait on both claims, 3 ends it, and the reading of
-	// the gate log's load line sees the combined check again.
-	if len(probe.seen) < 4 {
-		t.Fatalf("load read %d times, want at least 4: %q", len(probe.seen), probe.seen)
+	// Reading 1 starts the wait, 2 sees it, 3 ends it: the probe's gate waited for the load.
+	if len(probe.seen) < 3 {
+		t.Fatalf("load read %d times, want at least 3: %q", len(probe.seen), probe.seen)
 	}
-	if got, want := probe.seen[1], []string{store.PhaseLoadWait, store.PhaseLoadWait}; !slices.Equal(got, want) {
-		t.Fatalf("claim activities while waiting = %q, want %q (all %q)", got, want, probe.seen)
-	}
-	last := probe.seen[len(probe.seen)-1]
-	if len(last) != 2 || !strings.HasSuffix(last[0], ": combined check") || !strings.HasSuffix(last[1], ": combined check") {
-		t.Fatalf("claim activities once the gate started = %q, want the combined check", last)
+	// The probe's gate waits and runs with no task claim held.
+	for _, acts := range probe.seen {
+		if len(acts) != 0 {
+			t.Fatalf("claim activities while the combined check's gate waits or runs = %q, want none (all %q)", acts, probe.seen)
+		}
 	}
 }
 

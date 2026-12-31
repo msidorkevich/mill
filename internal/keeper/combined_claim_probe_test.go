@@ -2,11 +2,9 @@ package keeper
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/publish"
@@ -95,174 +93,30 @@ func branchHeads(t *testing.T, e *combinedEnv) map[string]string {
 	return heads
 }
 
-func TestCombinedQueuedForSlotHoldsNoClaims(t *testing.T) {
+func TestCombinedMergeWhileProbeQueuedStopsCheckAndSkipsProbe(t *testing.T) {
 	t.Parallel()
-	e, out := claimProbeSetup(t, "true")
-	obs := claimObserver(t, e)
-	release := gateSlotPipelineHold(t, e.o.Store)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done, end := claimProbeRun(ctx, e)
-	testenv.EventuallyUntil(t, "the combined check to wait for a gate slot", func() bool {
-		return strings.Contains(out.String(), "waits for a free gate slot")
-	}, end)
+	e := cmsSetup(t, "true", nil)
+	e.o.QueueWork = true
+	e.o.GateSlotPoll = time.Millisecond
+	a := e.ids[0]
+	head := cmsHead(t, e, a)
+	git(t, e.root, "push", "-q", "origin", head+":refs/cms/a")
+	done, end := claimProbeRun(context.Background(), e.combinedEnv)
+	c := queuedProbe(t, e.combinedEnv, end)
+	git(t, e.root, "--git-dir="+e.bare, "update-ref", "refs/heads/main", head)
 
-	if claims := claimsOn(t, obs); len(claims) != 0 {
-		t.Fatalf("the combined check holds claims while it waits for a gate slot: %+v", claims)
+	r := testenv.Receive(t, "the end of the check after the merge", done)
+	if r.err != nil || r.res.Verdict != "" || strings.Join(r.res.Stopped, " ") != a {
+		t.Fatalf("Combined = %+v, %v, want a stopped check naming %s\n%s", r.res, r.err, a, e.out)
 	}
-	// Without claims, the dashboard tells that the check runs from the process its
-	// combined-started event names.
-	ev, ok, err := obs.LatestEvent(context.Background(), "combined-started")
-	if err != nil || !ok {
-		t.Fatalf("combined-started = %v, %v; want the event of the waiting check", ok, err)
-	}
-	var runner store.Claimer
-	if err := json.Unmarshal(ev.Data, &runner); err != nil {
+	got, err := e.o.Store.CommandByID(context.Background(), c.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if runner.PID != os.Getpid() || runner.Owner == "" {
-		t.Fatalf("combined-started names process %+v, want this process (pid %d) with its claimer's owner: %s", runner, os.Getpid(), ev.Data)
+	if got.State != store.CommandSkipped {
+		t.Fatalf("probe command %d is %s, want %s", c.ID, got.State, store.CommandSkipped)
 	}
-	if alive, err := obs.ClaimerAlive(context.Background(), runner); err != nil || !alive {
-		t.Fatalf("ClaimerAlive(%+v) = %v, %v; want the waiting check's process alive", runner, alive, err)
+	if refExists(t, e.combinedEnv, "refs/mill/combined/") {
+		t.Fatal("refs/mill/combined/ still holds a ref after the check")
 	}
-	other := store.NewClaimer("restack")
-	if err := obs.ClaimTasks(context.Background(), other, []string{e.ids[1]}); err != nil {
-		t.Fatalf("claim %s while the combined check waits for a slot: %v", e.ids[1], err)
-	}
-	restackBranch(t, obs, e.ids[1])
-	if err := obs.ReleaseClaims(context.Background(), other, []string{e.ids[1]}); err != nil {
-		t.Fatal(err)
-	}
-
-	cancel()
-	r := testenv.Receive(t, "the end of the cancelled combined check", done)
-	if r.err == nil {
-		t.Fatalf("Combined = %+v, want the cancelled wait for a gate slot\n%s", r.res, out)
-	}
-	release()
-	if claims := claimsOn(t, obs); len(claims) != 0 {
-		t.Fatalf("claims left after the check: %+v", claims)
-	}
-	e.assertNoThrowaway(t)
-}
-
-func TestCombinedBranchMovedWhileQueuedRecordsNoResult(t *testing.T) {
-	t.Parallel()
-	e, out := claimProbeSetup(t, "true")
-	obs := claimObserver(t, e)
-	oldHeads := branchHeads(t, e)
-	base := strings.TrimSpace(git(t, e.root, "rev-parse", "refs/remotes/origin/main"))
-	release := gateSlotPipelineHold(t, e.o.Store)
-	done, end := claimProbeRun(context.Background(), e)
-	testenv.EventuallyUntil(t, "the combined check to wait for a gate slot", func() bool {
-		return strings.Contains(out.String(), "waits for a free gate slot")
-	}, end)
-	other := store.NewClaimer("restack")
-	if err := obs.ClaimTasks(context.Background(), other, []string{e.ids[1]}); err != nil {
-		t.Fatal(err)
-	}
-	restackBranch(t, obs, e.ids[1])
-	if err := obs.ReleaseClaims(context.Background(), other, []string{e.ids[1]}); err != nil {
-		t.Fatal(err)
-	}
-	release()
-
-	r := testenv.Receive(t, "the end of the combined check", done)
-	if r.err != nil || r.res.Passed || r.res.Verdict != "" {
-		t.Fatalf("Combined = %+v, %v; want a check that ends without a verdict\n%s", r.res, r.err, out)
-	}
-	want := "combined check: " + e.ids[1] + " moved while it waited for a gate slot; checked again next pass"
-	if !strings.Contains(out.String(), want) {
-		t.Fatalf("log lacks %q:\n%s", want, out)
-	}
-	if _, ok := latestEventData(t, e, "combined-checked"); ok {
-		t.Fatalf("combined-checked recorded for a check whose branch moved\n%s", out)
-	}
-	if d, ok := latestEventData(t, e, "combined-stopped"); !ok || !strings.Contains(d["reason"].(string), e.ids[1]+" moved") {
-		t.Fatalf("combined-stopped = %v (found %v), want a reason naming %s", d, ok, e.ids[1])
-	}
-	covered, err := e.o.Store.GreenCombinedCovers(context.Background(), oldHeads, base)
-	if err != nil || covered {
-		t.Fatalf("GreenCombinedCovers(old heads) = %v, %v; want no green result for the old heads", covered, err)
-	}
-	if claims := claimsOn(t, obs); len(claims) != 0 {
-		t.Fatalf("claims left after the check: %+v", claims)
-	}
-	gateSlotPipelineHold(t, e.o.Store)()
-	e.assertNoThrowaway(t)
-}
-
-func TestCombinedBranchBusyAtProbeRecordsNoResult(t *testing.T) {
-	t.Parallel()
-	e, out := claimProbeSetup(t, "true")
-	// The check counts the test binary's claims as alive, as it would another mill's.
-	obs := claimObserver(t, e)
-	e.o.Store, e.o.Pipeline.Store = obs, obs
-	release := gateSlotPipelineHold(t, obs)
-	done, end := claimProbeRun(context.Background(), e)
-	testenv.EventuallyUntil(t, "the combined check to wait for a gate slot", func() bool {
-		return strings.Contains(out.String(), "waits for a free gate slot")
-	}, end)
-	other := store.NewClaimer("restack")
-	if err := obs.ClaimTasks(context.Background(), other, []string{e.ids[1]}); err != nil {
-		t.Fatal(err)
-	}
-	release()
-
-	r := testenv.Receive(t, "the end of the combined check", done)
-	if r.err != nil || r.res.Passed || r.res.Verdict != "" {
-		t.Fatalf("Combined = %+v, %v; want a check that ends without a verdict\n%s", r.res, r.err, out)
-	}
-	if want := "combined check: " + e.ids[1] + " is busy"; !strings.Contains(out.String(), want) {
-		t.Fatalf("log lacks %q:\n%s", want, out)
-	}
-	if _, ok := latestEventData(t, e, "combined-checked"); ok {
-		t.Fatalf("combined-checked recorded for a check whose branch was busy\n%s", out)
-	}
-	claims := claimsOn(t, obs)
-	if c, ok := claims[e.ids[1]]; !ok || c.Owner != other.Owner || len(claims) != 1 {
-		t.Fatalf("claims after the check = %+v, want only the other claimer's on %s", claims, e.ids[1])
-	}
-	if err := obs.ReleaseClaims(context.Background(), other, []string{e.ids[1]}); err != nil {
-		t.Fatal(err)
-	}
-	gateSlotPipelineHold(t, obs)()
-	e.assertNoThrowaway(t)
-}
-
-func TestCombinedProbeHoldsClaimsWhileRunning(t *testing.T) {
-	t.Parallel()
-	latch := newClaimActivityLatch(t)
-	e, out := claimProbeSetup(t, latch.script())
-	obs := claimObserver(t, e)
-	done, end := claimProbeRun(context.Background(), e)
-	testenv.EventuallyUntil(t, "the probe's check_cmd to start", func() bool {
-		_, err := os.Stat(latch.started)
-		return err == nil
-	}, end)
-
-	claims := claimsOn(t, obs)
-	for _, id := range e.ids {
-		c, ok := claims[id]
-		if !ok {
-			t.Fatalf("%s is not claimed while its probe runs; claims = %+v\n%s", id, claims, out)
-		}
-		if !strings.HasSuffix(c.Activity, ": combined check") {
-			t.Fatalf("claim on %s does %q, want the combined check", id, c.Activity)
-		}
-	}
-	if err := obs.ClaimTasks(context.Background(), store.NewClaimer("restack"), []string{e.ids[0]}); !errors.As(err, new(*store.BusyError)) {
-		t.Fatalf("claim %s during its probe: err = %v, want busy", e.ids[0], err)
-	}
-
-	latch.open(t)
-	r := testenv.Receive(t, "the end of the combined check", done)
-	if r.err != nil || !r.res.Ran || !r.res.Passed {
-		t.Fatalf("Combined = %+v, %v\n%s", r.res, r.err, out)
-	}
-	if claims := claimsOn(t, obs); len(claims) != 0 {
-		t.Fatalf("claims left after the probe: %+v", claims)
-	}
-	e.assertNoThrowaway(t)
 }

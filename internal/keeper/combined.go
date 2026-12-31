@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gate"
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/integrate"
@@ -23,7 +25,6 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/syncer"
-	"github.com/msidorkevich/mill/internal/sysload"
 )
 
 // CombinedResult is what one combined check found.
@@ -69,9 +70,9 @@ type LeftOutBranch struct {
 // then cancels the gate's commands.
 var errCombinedStopped = errors.New("combined check stopped: a ready branch merged during the check")
 
-// errCombinedMoved stops the search when a probe, once it holds its gate slot and claims its
+// errCombinedMoved stops the search when a probe, once its gate ended and it claims its
 // branches, finds one of them busy or moved since the check began; res.Deferred says which.
-var errCombinedMoved = errors.New("combined check stopped: a ready branch changed while it waited for a gate slot")
+var errCombinedMoved = errors.New("combined check stopped: a ready branch changed during its probe")
 
 // errCombinedHeld stops the search when Options.Hold reports the host held before a probe.
 var errCombinedHeld = errors.New("combined check deferred: the host is held")
@@ -125,8 +126,8 @@ type combined struct {
 	res    *CombinedResult
 	n      int // the number of the current probe, counting from 1
 	ready  []readyBranch
-	// claimer holds the tasks of the current probe's branches, claimed lists them; while a
-	// gate waits for the load their claim activity is store.PhaseLoadWait.
+	// claimer holds the tasks of the current probe's branches while it acts on its result,
+	// claimed lists them.
 	claimer store.Claimer
 	claimed []string
 
@@ -140,8 +141,7 @@ type combined struct {
 	baseErr   error
 	baseFails []string // the base's failing tests when it is red with known ones
 
-	loadWaited  bool  // the current gate waited for the load
-	loadWaitErr error // the failure to record the load wait on the claims
+	refs []string // the refs keeping the probes' merges (refs/mill/combined/<n>)
 }
 
 // probeResult is the outcome of the gate on one merged state.
@@ -197,8 +197,9 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		}
 		return res, nil
 	}
-	// The check holds no claims while it waits: each probe claims its branches once it holds
-	// its gate slot, and releases them when it ends. A branch busy now is left out.
+	// The check holds no claims while its probes' gates are queued or run: each probe claims
+	// its branches to act on its result, and releases them when it ends. A branch busy now is
+	// left out.
 	claimer := o.Claimer
 	if claimer.Owner == "" {
 		claimer = store.NewClaimer("keep")
@@ -331,6 +332,11 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		logDir: logDir, claimer: claimer,
 		env: host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
 	}
+	defer func() {
+		if derr := c.dropRefs(ctx); derr != nil {
+			err = errors.Join(err, derr)
+		}
+	}()
 	c.logf("combined check: merging %d ready branches onto %s (%s)", len(ready), upstream, strx.Short(base))
 	startedAt = combinedNow(o)
 	goals := []string{}
@@ -342,7 +348,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	if _, err := o.Store.AppendEvent(ctx, "combined-started", "", "", map[string]any{
 		"tasks": res.Branches, "goals": goals, "branch_count": len(ready), "base": base,
 		"log_dir": logDir, "started_at": startedAt,
-		// The process running the check: it holds no claim while it waits for a gate slot,
+		// The process running the check: it holds no claim while a probe's gate is queued or runs,
 		// so the dashboard judges this process to tell that the check still runs.
 		"owner": claimer.Owner, "pid": claimer.PID, "command": claimer.Command, "executable": claimer.Executable}); err != nil {
 		return res, fmt.Errorf("record the combined check's start: %w", err)
@@ -692,8 +698,8 @@ func branchIDs(branches []readyBranch) []string {
 	return ids
 }
 
-// claimProbe claims the task of each of branches for c.claimer, once the probe holds its gate
-// slot, and records "<role>: combined check" (the claimer's role, or its command when it has
+// claimProbe claims the task of each of branches for c.claimer, once the probe's gate ended,
+// and records "<role>: combined check" (the claimer's role, or its command when it has
 // no role) as what it is doing with it. It then reads each branch again: one that is busy, or
 // whose head or base changed since the check began, ends the check with errCombinedMoved and
 // res.Deferred set, and is logged. c.claimed lists the tasks claimed, also when err is set.
@@ -703,7 +709,7 @@ func (c *combined) claimProbe(ctx context.Context, branches []readyBranch) error
 		err := c.Store.ClaimTasks(ctx, c.claimer, []string{id})
 		var busy *store.BusyError
 		if errors.As(err, &busy) {
-			return c.moved(fmt.Sprintf("%s is busy (%s) while it waited for a gate slot", id, busy.Doing))
+			return c.moved(fmt.Sprintf("%s is busy (%s) during its probe", id, busy.Doing))
 		}
 		if err != nil {
 			return fmt.Errorf("combined check: %w", err)
@@ -716,13 +722,13 @@ func (c *combined) claimProbe(ctx context.Context, branches []readyBranch) error
 	for _, r := range branches {
 		br, err := c.Store.GetBranch(ctx, r.task.ID)
 		if errors.Is(err, store.ErrNotFound) {
-			return c.moved(fmt.Sprintf("%s lost its branch while it waited for a gate slot", r.task.ID))
+			return c.moved(fmt.Sprintf("%s lost its branch during its probe", r.task.ID))
 		}
 		if err != nil {
 			return fmt.Errorf("combined check: read the branch of %s again: %w", r.task.ID, err)
 		}
 		if br.HeadSHA != r.br.HeadSHA || br.Base != r.br.Base || br.BaseSHA != r.br.BaseSHA {
-			return c.moved(fmt.Sprintf("%s moved while it waited for a gate slot", r.task.ID))
+			return c.moved(fmt.Sprintf("%s moved during its probe", r.task.ID))
 		}
 	}
 	return nil
@@ -738,7 +744,7 @@ func (c *combined) moved(reason string) error {
 
 // leaveOutBusy returns the ready tasks that are not busy, and logs each busy one as left out.
 // It tells them apart by claiming each task for c and releasing it at once: the check holds
-// no claim until a probe holds its gate slot.
+// no claim until a probe's gate ends.
 func leaveOutBusy(ctx context.Context, o Options, c store.Claimer, ready []readyBranch) (free []string, err error) {
 	for _, r := range ready {
 		id := r.task.ID
@@ -903,10 +909,13 @@ func (c *combined) logf(format string, a ...any) {
 	}
 }
 
-// probe rebuilds the throwaway worktree as the base tip with branches merged in order and runs
-// check_cmd plus each merged task's checks. A merge conflict is red. An error means the state
-// could not be built or the gate could not run.
-func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResult, error) {
+// probe rebuilds the throwaway worktree as the base tip with branches merged in order, keeps
+// the merge alive with refs/mill/combined/<n> and runs check_cmd plus each merged task's checks
+// on it as a repository gate command: queued with QueueWork, run at once otherwise. The check
+// holds no claim while the gate is queued or runs; it claims the branches again to act on the
+// result. A merge conflict is red. An error means the state could not be built or the gate
+// could not run.
+func (c *combined) probe(ctx context.Context, branches []readyBranch) (p probeResult, err error) {
 	if err := c.wt.Reset(ctx, c.base, integrate.CleanNested); err != nil {
 		return probeResult{}, fmt.Errorf("combined check: %w", err)
 	}
@@ -915,115 +924,266 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 		"probe": c.n, "branch_count": len(branches), "started_at": combinedNow(c.Options), "log_dir": c.logDir}); err != nil {
 		return probeResult{}, fmt.Errorf("record the start of combined check probe %d: %w", c.n, err)
 	}
-	// The probe holds its gate slot before it claims its branches, so that the check holds no
-	// claim while it waits; the merge and the gate run inside the slot and the claims.
-	var p probeResult
-	ran := false
-	err := gate.WithSlot(ctx, c.gateSlot(), nil, func(ctx context.Context) (err error) {
-		ran = true
-		defer func() {
-			if rerr := c.releaseProbe(ctx); rerr != nil {
-				err = errors.Join(err, rerr)
-			}
-		}()
-		if err := c.claimProbe(ctx, branches); err != nil {
-			return err
-		}
-		p, err = c.mergeAndGate(ctx, branches)
-		return err
-	})
-	if err != nil && !ran {
-		if ctx.Err() != nil {
-			return probeResult{}, fmt.Errorf("combined check interrupted: %w", err)
-		}
-		return probeResult{}, fmt.Errorf("combined check: %w", err)
-	}
-	return p, err
-}
-
-// mergeAndGate merges branches into the throwaway worktree and runs the gate there, inside the
-// probe's gate slot.
-func (c *combined) mergeAndGate(ctx context.Context, branches []readyBranch) (probeResult, error) {
-	ids := make([]string, 0, len(branches))
+	ids := branchIDs(branches)
 	merges := make([]integrate.Branch, 0, len(branches))
-	cmds := []string{c.Cfg.CheckCmd}
+	var checks []string
 	for _, b := range branches {
-		ids = append(ids, b.task.ID)
 		merges = append(merges, combinedMerge(b))
-		cmds = append(cmds, b.task.Checks...)
+		checks = append(checks, b.task.Checks...)
 	}
 	conflict, err := c.wt.MergeAll(ctx, merges)
 	if err != nil {
 		return probeResult{}, fmt.Errorf("combined check: merge into the throwaway worktree: %w", err)
+	}
+	var g gate.Result
+	if conflict == nil {
+		commit, err := c.keep(ctx)
+		if err != nil {
+			return probeResult{}, err
+		}
+		in := gatecmd.Input{
+			Commit: commit, Root: c.Paths.Root,
+			Cmds:        strx.NonEmpty(append([]string{c.Cfg.CheckCmd}, checks...)),
+			Fingerprint: store.GateFingerprint(c.Cfg.CheckCmd, checks, c.Cfg.GateEnv, c.Cfg.TestReports),
+			Label:       "combined check",
+			LogDir:      filepath.Join(c.logDir, fmt.Sprintf("probe-%d", c.n)),
+		}
+		if g, err = c.gate(ctx, in); err != nil {
+			return probeResult{}, err
+		}
+	}
+	// The claims are taken to act on the result, and released when the probe ends.
+	defer func() {
+		if rerr := c.releaseProbe(ctx); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}()
+	if conflict == nil {
+		if err := cannotRun(ids, g); err != nil {
+			return probeResult{}, err
+		}
+	}
+	if err := c.claimProbe(ctx, branches); err != nil {
+		return probeResult{}, err
 	}
 	if conflict != nil {
 		b := branches[conflict.Index]
 		failed := fmt.Sprintf("  merge conflict: %s (%s) conflicts in %s", b.task.ID, b.br.Name, strings.Join(conflict.Files, ", "))
 		return probeResult{red: true, failed: failed}, nil
 	}
-	opts := gate.Options{
-		Host: c.host, Dir: c.dir, Cmds: cmds, LogDir: filepath.Join(c.logDir, fmt.Sprintf("probe-%d", c.n)),
-		Env: c.env, ExtraEnv: c.Cfg.GateEnv, SpareProcesses: c.Cfg.SpareProcessRegexps(), Timeout: c.Cfg.GateTimeout.Duration, Nice: c.Cfg.GateNice, Label: "combined check",
-		Fallback: host.NewExec(), TestReports: c.Cfg.TestReports,
+	return c.decide(ctx, ids, g)
+}
+
+// combinedRef is the ref that keeps the merge of probe n alive while the check runs.
+func combinedRef(n int) string {
+	return fmt.Sprintf("refs/mill/combined/%d", n)
+}
+
+// keep returns the merge commit of the current probe and points combinedRef(c.n) at it, so
+// that it outlives the throwaway worktree's next reset until the check ends (dropRefs).
+func (c *combined) keep(ctx context.Context) (string, error) {
+	commit, err := gitx.RevParse(ctx, c.dir, "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("combined check: read the merge of probe %d: %w", c.n, err)
 	}
-	req := c.gateRequest(opts)
-	req.Load, opts.Probe = c.gateLoad()
-	req.OnAcquired = c.loadWaitDone
-	req.Options = opts
-	// A failure counts only when it repeats: integrate.Run re-runs the failing commands once,
-	// in the same slot and the same worktree, after this.
-	req.Then = func(ctx context.Context, g gate.Result) error {
-		if ctx.Err() != nil || integrate.CannotRun(g) != nil || g.Passed {
-			return nil
-		}
-		n := 0
-		for _, cr := range g.Commands {
-			if !cr.Passed() {
-				n++
-			}
-		}
-		c.logf("combined check: probe %d: re-running %d failing command(s) once", c.n, n)
-		return nil
+	ref := combinedRef(c.n)
+	if _, err := gitx.Run(ctx, c.Paths.Root, "update-ref", ref, commit); err != nil {
+		return "", fmt.Errorf("combined check: keep the merge of probe %d as %s: %w; check that the repository is writable", c.n, ref, err)
 	}
-	// While the gate runs, a ready branch that merges stops the probe: its commands are
-	// cancelled through gctx. The watcher ends before the probe returns.
+	c.refs = append(c.refs, ref)
+	return commit, nil
+}
+
+// dropRefs deletes the refs that kept the check's merges, also when ctx is done.
+func (c *combined) dropRefs(ctx context.Context) error {
+	var errs []error
+	for _, ref := range c.refs {
+		if _, err := gitx.Run(context.WithoutCancel(ctx), c.Paths.Root, "update-ref", "-d", ref); err != nil {
+			errs = append(errs, fmt.Errorf("combined check: delete %s: %w; delete it with git update-ref -d %s", ref, err, ref))
+		}
+	}
+	c.refs = nil
+	return errors.Join(errs...)
+}
+
+// gate runs the gate of in, the current probe's merge, and returns its result, the first run's
+// failing commands kept. With QueueWork it queues a gate command (priority 1) and waits for it,
+// otherwise it runs it at once through gatecmd.RunSpec. While it waits or runs, a ready branch
+// that merges stops the check with errCombinedStopped; a queued command is then ended skipped.
+func (c *combined) gate(ctx context.Context, in gatecmd.Input) (gate.Result, error) {
 	gctx, gcancel := context.WithCancel(ctx)
+	defer gcancel()
 	stop := c.watchMerges(gctx, gcancel)
-	out, err := integrate.Run(gctx, req, true, c.Cfg.Rerun)
-	w := stop()
-	gcancel()
-	if ctx.Err() == nil && w.err != nil {
-		return probeResult{}, w.err
+	var g gate.Result
+	var id int64
+	var err error
+	if c.QueueWork {
+		id, err = gatecmd.Queue(ctx, c.Store, in, combinedGatePriority, "combined check probe "+strconv.Itoa(c.n), combinedNow(c.Options))
+		if err != nil {
+			stop()
+			return gate.Result{}, fmt.Errorf("combined check: %w", err)
+		}
+		c.logf("combined check: probe %d queued as gate command %d", c.n, id)
+		g, err = c.await(gctx, id)
+	} else {
+		in.Dir = c.dir
+		var out gatecmd.SpecOutcome
+		runs := 0
+		out, err = gatecmd.RunSpec(gctx, c.gateDeps(), in, gatecmd.Hooks{
+			Prefix: "combined check", Rerun: true, Slot: c.inlineSlot(),
+			Leftovers: combinedLeftovers{c},
+			Record: func(ctx context.Context, g gate.Result) error {
+				c.notes(g)
+				if runs++; runs == 1 && ctx.Err() == nil && integrate.CannotRun(g) == nil && !g.Passed {
+					c.logf("combined check: probe %d: re-running %d failing command(s) once", c.n, len(firstRun(g).Commands))
+				}
+				return nil
+			},
+			OnAcquired: func() error {
+				c.steps.set("combined check", "")
+				return nil
+			},
+		})
+		g = out.Result
 	}
-	if ctx.Err() == nil && len(w.merged) > 0 {
+	w := stop()
+	if ctx.Err() == nil && (w.err != nil || len(w.merged) > 0) {
+		if aerr := c.abandon(ctx, id, "the combined check stopped: a ready branch merged during the check"); aerr != nil {
+			return gate.Result{}, errors.Join(w.err, aerr)
+		}
+		if w.err != nil {
+			return gate.Result{}, w.err
+		}
 		c.res.Stopped = w.merged
-		return probeResult{}, errCombinedStopped
+		return gate.Result{}, errCombinedStopped
+	}
+	if ctx.Err() != nil {
+		aerr := c.abandon(ctx, id, "the combined check was interrupted")
+		return gate.Result{}, errors.Join(fmt.Errorf("combined check interrupted: %w", ctx.Err()), aerr)
 	}
 	if err != nil {
-		return probeResult{}, fmt.Errorf("combined check: %w", err)
+		return gate.Result{}, fmt.Errorf("combined check: %w", err)
 	}
-	g, rr := out.Result, out.Rerun
-	if ctx.Err() != nil {
-		return probeResult{}, fmt.Errorf("combined check interrupted: %w", ctx.Err())
+	return g, nil
+}
+
+// combinedGatePriority is the priority of a probe's gate command: it gets a freed gate slot
+// before the task gates of the pipeline.
+const combinedGatePriority = 1
+
+// await waits for the probe's gate command id to end and returns its result.
+func (c *combined) await(ctx context.Context, id int64) (gate.Result, error) {
+	if _, err := gatecmd.Await(ctx, c.Store, id, c.GateSlotPoll, nil); err != nil {
+		return gate.Result{}, err
 	}
-	if err := integrate.CannotRun(g); err != nil {
-		return probeResult{}, fmt.Errorf("combined check: the gate could not run on %s: %w", ProbeLabel(ids), err)
+	g, status, reason, err := gatecmd.Result(ctx, c.Store, id)
+	if err != nil {
+		return gate.Result{}, err
 	}
-	if g.Passed {
+	if status == store.CommandSkipped {
+		return gate.Result{}, fmt.Errorf("gate command %d of probe %d was skipped: %s; the next pass checks again", id, c.n, reason)
+	}
+	return g, nil
+}
+
+// abandon ends the probe's queued gate command id skipped for reason; id 0 (none queued) and a
+// command an executor took up already are left alone.
+func (c *combined) abandon(ctx context.Context, id int64, reason string) error {
+	if id == 0 {
+		return nil
+	}
+	ok, err := c.Store.AbandonCommand(context.WithoutCancel(ctx), id, reason, combinedNow(c.Options))
+	if err != nil {
+		return fmt.Errorf("combined check: %w", err)
+	}
+	if ok {
+		c.logf("combined check: probe %d: gate command %d skipped", c.n, id)
+	}
+	return nil
+}
+
+// inlineSlot is the gate slot (max_parallel_gates) a probe run at once (QueueWork false) takes,
+// as an inline task gate does; a queued probe's executor holds its own.
+func (c *combined) inlineSlot() *gate.Slot {
+	h := store.GateHolder{TaskID: combinedGateHolder, Attempt: c.n, PID: os.Getpid(), Priority: combinedGatePriority}
+	onWait := func() {
+		c.steps.set("combined check", "gate slot")
+		c.logf("combined check: probe %d waits for a free gate slot", c.n)
+	}
+	if c.Pipeline != nil {
+		return c.Pipeline.GateSlot(h, onWait)
+	}
+	return &gate.Slot{Store: c.Store, Holder: h, Max: max(c.Cfg.MaxParallelGates, 1), Poll: pipeline.DefaultGateSlotPoll, OnWait: onWait}
+}
+
+// combinedGateHolder is the gate slot holder name of a combined check probe run at once.
+const combinedGateHolder = "combined check"
+
+// gateDeps are the gate command dependencies of a probe run at once (QueueWork false).
+func (c *combined) gateDeps() gatecmd.Deps {
+	probe := c.LoadProbe
+	if probe == nil {
+		probe = publish.LoadWaitSystem()
+	}
+	poll := c.LoadPoll
+	if poll <= 0 {
+		poll = pipeline.DefaultLoadPoll
+	}
+	var home string
+	if c.Pipeline != nil {
+		home = c.Pipeline.Home
+	}
+	return gatecmd.Deps{
+		Store: c.Store, Config: c.liveCfg, Paths: c.Paths, Host: c.host, Now: c.Now, Log: c.Out,
+		Home: home, Env: c.env, LoadProbe: c.steps.loadProbe("combined check", probe, c.liveCfg()), LoadPoll: poll,
+	}
+}
+
+// decide reads the gate result g of the merge of ids: a failure counts only when it repeats,
+// so a failure that passed on its re-run is recorded as flaky and is not red.
+func (c *combined) decide(ctx context.Context, ids []string, g gate.Result) (probeResult, error) {
+	rr := firstRun(g)
+	if g.Passed && len(rr.Commands) == 0 {
 		return probeResult{}, nil
 	}
 	failed := publish.FailedCommands(g)
-	if rr.Passed {
+	if g.Passed {
 		if err := c.recordFlaky(ctx, ids, rr); err != nil {
 			return probeResult{}, err
 		}
 		return probeResult{rerunGreen: true, failed: failed}, nil
 	}
-	if rr.Undecided != "" {
-		c.logf("combined check: probe %d: the re-run could not decide, the failure counts: %s", c.n, rr.Undecided)
-	}
 	tests, known := failingTests(g, rr)
 	return probeResult{red: true, failed: failed, tests: tests, known: known, tail: firstFailingTail(g)}, nil
+}
+
+// cannotRun is the error of a gate result g of the merge of ids that is not a verdict on the
+// code; nil when it is one.
+func cannotRun(ids []string, g gate.Result) error {
+	err := integrate.CannotRun(g)
+	if err == nil && strings.HasPrefix(g.Reason, "the gate could not run") {
+		err = errors.New(g.Reason)
+	}
+	if err != nil {
+		return fmt.Errorf("combined check: the gate could not run on %s: %w", ProbeLabel(ids), err)
+	}
+	return nil
+}
+
+// firstRun is what the re-run of g's failing commands covered: each command that failed on
+// the first run, with the tests it named.
+func firstRun(g gate.Result) integrate.Rerun {
+	rr := integrate.Rerun{Tests: map[string][]string{}}
+	for _, cr := range g.Commands {
+		if cr.Passed() || cr.Skipped {
+			continue
+		}
+		rr.Commands = append(rr.Commands, cr.Cmd)
+		if tests, ok, err := gate.FailedTests(cr); err == nil && ok {
+			rr.Tests[cr.Cmd] = tests
+		}
+	}
+	return rr
 }
 
 // firstFailingTail returns the last combinedTailLines lines of the output of g's first failing
@@ -1064,120 +1224,12 @@ func failingTests(g gate.Result, rr integrate.Rerun) (tests []string, known bool
 	return tests, len(tests) > 0
 }
 
-// gateRequest is the gate.Check request of one run of a probe: the run with opts, its
-// leftover processes recorded and its notes logged.
-func (c *combined) gateRequest(opts gate.Options) gate.Request {
-	return gate.Request{
-		Options:   opts,
-		Leftovers: combinedLeftovers{c},
-		Record: func(_ context.Context, g gate.Result) error {
-			c.notes(g)
-			return nil
-		},
-	}
-}
-
-// gateSlot is the gate slot (max_parallel_gates) of the current probe: its gate and re-run
-// run inside it.
-func (c *combined) gateSlot() *gate.Slot {
-	h := store.GateHolder{TaskID: combinedGateHolder, Attempt: c.n, PID: os.Getpid(), Priority: store.KeeperGatePriority}
-	onWait := func() {
-		c.steps.set("combined check", "gate slot")
-		c.logf("combined check: probe %d waits for a free gate slot", c.n)
-	}
-	if c.Pipeline != nil {
-		return c.Pipeline.GateSlot(h, onWait)
-	}
-	return &gate.Slot{Store: c.Store, Holder: h, Max: max(c.Cfg.MaxParallelGates, 1), Poll: pipeline.DefaultGateSlotPoll, OnWait: onWait}
-}
-
-// gateLoad is the load wait of the current probe (gate_max_load, gate_load_wait) and the
-// probe whose reading starts the gate log.
-func (c *combined) gateLoad() (*gate.LoadWait, sysload.Probe) {
-	probe := c.LoadProbe
-	if probe == nil {
-		probe = publish.LoadWaitSystem()
-	}
-	poll := c.LoadPoll
-	if poll <= 0 {
-		poll = pipeline.DefaultLoadPoll
-	}
-	lw := &gate.LoadWait{
-		Probe: probe, Poll: poll,
-		Logf: func(format string, a ...any) { c.logf("combined check: "+format, a...) },
-	}
-	lw.Probe = &liveLoadProbe{Probe: probe, lw: lw, cfg: c.liveCfg}
-	lw.Probe.(*liveLoadProbe).refresh()
-	if c.steps != nil && c.steps.fn != nil {
-		lw.Probe = &loadReporter{Probe: lw.Probe, s: c.steps, step: "combined check", max: func() float64 { return lw.Max }}
-	}
-	lw.OnWait = func(load float64) {
-		c.loadWaitErr = c.claimActivity(store.PhaseLoadWait)
-		c.loadWaited = true
-		c.logf("combined check: waiting for load (%.2f > gate_max_load %g)", load, lw.Max)
-	}
-	return lw, probe
-}
-
 // liveCfg is the configuration the load wait reads: Options.Config, or Options.Cfg when nil.
 func (o Options) liveCfg() config.Config {
 	if o.Config != nil {
 		return o.Config()
 	}
 	return o.Cfg
-}
-
-// liveLoadProbe re-reads gate_max_load and gate_load_wait into its load wait before every
-// reading, so a config change applies to the next poll. A limit of 0 (or no wait) reads as an
-// idle machine, which ends a wait in progress.
-type liveLoadProbe struct {
-	sysload.Probe
-	lw  *gate.LoadWait
-	cfg func() config.Config
-}
-
-func (p *liveLoadProbe) refresh() {
-	cfg := p.cfg()
-	p.lw.Max = cfg.MaxLoad(p.Probe.CPUs())
-	p.lw.Wait = cfg.GateLoadWait.Duration
-	if p.lw.Wait <= 0 {
-		p.lw.Max = 0
-	}
-}
-
-func (p *liveLoadProbe) Load1() (float64, error) {
-	p.refresh()
-	if p.lw.Max <= 0 {
-		return 0, nil
-	}
-	return p.Probe.Load1()
-}
-
-// claimActivity records activity on the claims of the current probe's tasks.
-func (c *combined) claimActivity(activity string) error {
-	if c.Store == nil || c.claimer.Owner == "" {
-		return nil
-	}
-	for _, id := range c.claimed {
-		if err := c.Store.SetClaimActivity(context.Background(), c.claimer, id, activity); err != nil {
-			return fmt.Errorf("combined check: %s: record step %q on its claim: %w", id, activity, err)
-		}
-	}
-	return nil
-}
-
-// loadWaitDone runs when the gate starts: after a load wait it gives the probe's tasks their "<role>: combined check" activity back.
-func (c *combined) loadWaitDone() error {
-	c.steps.set("combined check", "")
-	if !c.loadWaited {
-		return nil
-	}
-	c.loadWaited = false
-	if err := c.loadWaitErr; err != nil {
-		c.loadWaitErr = nil
-		return err
-	}
-	return c.claimActivity(combinedActivity(c.claimer))
 }
 
 func (c *combined) notes(g gate.Result) {
@@ -1232,9 +1284,6 @@ func (c *combined) recordFlaky(ctx context.Context, ids []string, r integrate.Re
 	c.logf("combined check: %d test(s) failed once and passed on re-run: %s", n, strings.Join(names, ", "))
 	return nil
 }
-
-// combinedGateHolder is the gate slot holder name of a combined check probe.
-const combinedGateHolder = "combined check"
 
 // pairReasonPrefix starts the reason recordPair writes; clearPairReasons finds it by it.
 const pairReasonPrefix = "combined check: merged together with "

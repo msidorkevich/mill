@@ -3,151 +3,130 @@ package keeper
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/msidorkevich/mill/internal/pipeline"
-	"github.com/msidorkevich/mill/internal/plan"
-	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gatecmd"
+	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/store"
-	"github.com/msidorkevich/mill/internal/storetest"
-	"github.com/msidorkevich/mill/internal/taskspec"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// slotOrderSecondGoal adds a second goal to e with one task, l, whose verified branch adds
-// <l>.txt from the remote base and was gated at its head.
-func slotOrderSecondGoal(t *testing.T, e *combinedEnv, l string) {
+// queuedProbe returns the probe gate command the combined check queued, once it is queued.
+func queuedProbe(t *testing.T, e *combinedEnv, end testenv.End) store.Command {
 	t.Helper()
-	ctx := context.Background()
-	s := e.o.Store
-	pl := plan.Plan{Goal: "second", Tasks: []taskspec.Spec{{ID: l, Title: "Task " + l, Kind: "implement", Spec: "add " + l,
-		Acceptance: []string{l + " exists"}, Owns: []string{}, Size: "S"}}}
-	raw, _ := json.Marshal(pl)
-	g, err := s.CreateGoal(ctx, "second", raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.ApproveGoal(ctx, g.ID, pl); err != nil {
-		t.Fatal(err)
-	}
-	base := strings.TrimSpace(git(t, e.root, "rev-parse", "refs/remotes/origin/main"))
-	id := store.TaskID(g.ID, l)
-	wt := filepath.Join(t.TempDir(), l)
-	name := "mill/" + id
-	git(t, e.root, "worktree", "add", "-q", "-b", name, wt, base)
-	head := writeCommit(t, wt, l+".txt", "x\n", "add "+l)
-	if err := s.SaveBranch(ctx, store.Branch{TaskID: id, Name: name, Base: "main", BaseSHA: base, StartSHA: base,
-		HeadSHA: head, GateSHA: head, Worktree: wt}); err != nil {
-		t.Fatal(err)
-	}
-	storetest.SetStatus(t, s, id, store.TaskVerified)
-	e.ids = append(e.ids, id)
-}
-
-// slotOrderWaiters counts the holders queued in gate_slot_waiters.
-func slotOrderWaiters(t *testing.T, s *store.Store) int {
-	t.Helper()
-	var n int
-	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM gate_slot_waiters`).Scan(&n); err != nil {
-		t.Fatalf("count gate slot waiters: %v", err)
-	}
-	return n
-}
-
-func TestCombinedProbeTakesFreedSlotBeforeTaskGate(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	barriers := t.TempDir()
-	probeRan := filepath.Join(barriers, "probe-ran")
-	taskAcquired := filepath.Join(barriers, "task-acquired")
-	// The probe's gate fails when the queued task gate got a slot before it.
-	checkCmd := "test ! -f " + testenv.Quote(taskAcquired) + " && touch " + testenv.Quote(probeRan)
-	e := combinedSetup(t, checkCmd, []string{"a"}, nil)
-	slotOrderSecondGoal(t, e, "b")
-	out := &gateSlotPipelineWriter{}
-	e.o.Out = out
-	const maxGates = 1
-	e.o.Pipeline = &pipeline.Pipeline{RestackGate: publish.RestackGate, Store: e.o.Store, Cfg: e.o.Cfg, Paths: e.o.Paths, Home: t.TempDir(),
-		MaxParallelGates: maxGates, GateSlotPoll: gateSlotPipelinePoll}
-	obs := claimObserver(t, e)
-
-	// A task gate (its chain priority) holds the only slot.
-	releaseHolder, err := e.o.Store.AcquireGateSlot(ctx, store.GateHolder{TaskID: "holder", Attempt: 1, PID: os.Getpid(), Priority: 1},
-		maxGates, gateSlotPipelinePoll, func() { t.Error("the holder had to wait: a slot was left held") })
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// A second task gate queues behind it.
-	type acquired struct {
-		release  func() error
-		probeRan bool
-		err      error
-	}
-	taskDone := make(chan acquired, 1)
-	taskEnded := make(chan struct{})
-	taskEnd := testenv.End{What: "the queued task gate's slot request", C: taskEnded}
-	go func() {
-		defer close(taskEnded)
-		release, err := e.o.Store.AcquireGateSlot(ctx, store.GateHolder{TaskID: "waiter", Attempt: 1, PID: os.Getpid(), Priority: 5},
-			maxGates, gateSlotPipelinePoll, nil)
-		a := acquired{release: release, err: err}
-		if err == nil {
-			_, serr := os.Stat(probeRan)
-			a.probeRan = serr == nil
-			if werr := os.WriteFile(taskAcquired, nil, 0o644); werr != nil {
-				a.err = werr
+	var got store.Command
+	testenv.EventuallyUntil(t, "the combined check to queue its probe", func() bool {
+		q, err := e.o.Store.CommandQueue(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range q {
+			if c.Kind == store.CommandGate && c.State == store.CommandQueued {
+				got = c
+				return true
 			}
 		}
-		taskDone <- a
-	}()
-	testenv.EventuallyUntil(t, "the task gate to queue for a gate slot", func() bool {
-		return slotOrderWaiters(t, e.o.Store) == 1
-	}, taskEnd)
-
-	// The combined check queues too.
-	done, end := claimProbeRun(ctx, e)
-	testenv.EventuallyUntil(t, "the combined probe to queue for a gate slot", func() bool {
-		return slotOrderWaiters(t, e.o.Store) == 2 && strings.Contains(out.String(), "waits for a free gate slot")
+		return false
 	}, end)
+	return got
+}
 
-	// While both wait, another claimer can take a branch of the queued check and leave it again.
-	other := store.NewClaimer("restack")
-	if err := obs.ClaimTasks(ctx, other, []string{e.ids[1]}); err != nil {
-		t.Fatalf("claim %s while the combined check waits for a gate slot: %v", e.ids[1], err)
+// runQueuedGates claims and runs the gate commands of e's store as an executor would, until
+// done closes.
+func runQueuedGates(t *testing.T, e *combinedEnv, done <-chan struct{}) {
+	d := gatecmd.Deps{Store: e.o.Store, Config: func() config.Config { return e.o.Cfg }, Paths: e.o.Paths,
+		Host: host.NewExec(), Home: t.TempDir()}
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+		}
+		c, ok, err := e.o.Store.ClaimCommand(context.Background(), store.NewClaimer("gate"), time.Now(), store.ClaimAll())
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if !ok {
+			continue
+		}
+		if _, err := gatecmd.RunQueued(context.Background(), d, c); err != nil {
+			t.Error(err)
+			return
+		}
 	}
-	if err := obs.ReleaseClaims(ctx, other, []string{e.ids[1]}); err != nil {
-		t.Fatalf("release %s: %v", e.ids[1], err)
-	}
+}
 
-	if err := releaseHolder(); err != nil {
+// refExists reports whether ref exists in e's repository.
+func refExists(t *testing.T, e *combinedEnv, ref string) bool {
+	t.Helper()
+	return strings.TrimSpace(git(t, e.root, "for-each-ref", "--format=%(refname)", ref)) != ""
+}
+
+func TestCombinedProbeQueuesCombinedCheckGateCommandOnKeptCommit(t *testing.T) {
+	t.Parallel()
+	e := combinedSetup(t, "true", []string{"a", "b"}, nil)
+	e.o.QueueWork = true
+	e.o.GateSlotPoll = time.Millisecond
+	obs := claimObserver(t, e)
+	done, end := claimProbeRun(context.Background(), e)
+
+	c := queuedProbe(t, e, end)
+	var in gatecmd.Input
+	if err := json.Unmarshal(c.Input, &in); err != nil {
 		t.Fatal(err)
 	}
-	// The task gate gets a slot only once the probe released it; receiving it first makes a
-	// task gate that jumped ahead fail here instead of holding the probe's slot.
-	a := testenv.ReceiveUntil(t, "the queued task gate to get a slot", taskDone, taskEnd)
-	if a.err != nil {
-		t.Fatalf("task gate slot: %v", a.err)
+	if c.TaskID != "" || c.Priority != 1 || in.Label != "combined check" {
+		t.Fatalf("probe command = task %q priority %d label %q, want a repository gate labelled \"combined check\" of priority 1", c.TaskID, c.Priority, in.Label)
 	}
-	if err := a.release(); err != nil {
-		t.Fatal(err)
-	}
-	if !a.probeRan {
-		t.Fatalf("the task gate got the freed slot before the combined probe ran\n%s", out)
-	}
-	r := testenv.ReceiveUntil(t, "the end of the combined check", done, end)
-	if r.err != nil || !r.res.Ran || !r.res.Passed {
-		t.Fatalf("Combined = %+v, %v; want the probe to run green before the task gate\n%s", r.res, r.err, out)
-	}
-	if strings.Join(r.res.Branches, " ") != strings.Join(e.ids, " ") {
-		t.Fatalf("branches = %v, want %v\n%s", r.res.Branches, e.ids, out)
+	if kept := strings.TrimSpace(git(t, e.root, "rev-parse", "refs/mill/combined/1")); kept != in.Commit {
+		t.Fatalf("refs/mill/combined/1 = %s, want the probe's commit %s", kept, in.Commit)
 	}
 	if claims := claimsOn(t, obs); len(claims) != 0 {
-		t.Fatalf("claims left after the check: %+v", claims)
+		t.Fatalf("claims while the probe is queued = %v, want none", claims)
 	}
-	gateSlotPipelineHold(t, e.o.Store)()
-	e.assertNoThrowaway(t)
+
+	stop := make(chan struct{})
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		runQueuedGates(t, e, stop)
+	}()
+	r := testenv.Receive(t, "the end of the combined check", done)
+	close(stop)
+	<-served
+	if r.err != nil || !r.res.Passed {
+		t.Fatalf("Combined = %+v, %v\n%s", r.res, r.err, e.out)
+	}
+	if refExists(t, e, "refs/mill/combined/") {
+		t.Fatalf("refs/mill/combined/ still holds a ref after the check:\n%s", git(t, e.root, "for-each-ref", "refs/mill/combined/"))
+	}
+}
+
+func TestCombinedProbeCommandRedDecidesVerdict(t *testing.T) {
+	t.Parallel()
+	e := combinedSetup(t, "test ! -f b.txt", []string{"a", "b"}, nil)
+	e.o.QueueWork = true
+	e.o.GateSlotPoll = time.Millisecond
+	done, _ := claimProbeRun(context.Background(), e)
+	stop := make(chan struct{})
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		runQueuedGates(t, e, stop)
+	}()
+	r := testenv.Receive(t, "the end of the combined check", done)
+	close(stop)
+	<-served
+	if r.err != nil || r.res.Passed || r.res.Culprit != "g1/b" || r.res.Verdict != "alone" {
+		t.Fatalf("Combined = %+v, %v, want g1/b red alone\n%s", r.res, r.err, e.out)
+	}
+	if refExists(t, e, "refs/mill/combined/") {
+		t.Fatal("refs/mill/combined/ still holds a ref after the check")
+	}
 }
