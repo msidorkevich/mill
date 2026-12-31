@@ -58,7 +58,7 @@ func khfWaitHeld(t *testing.T, s *store.Store, root string, c *khfCheck, ended t
 func TestKeeperHostFailureHoldsRunUntilHostWorksThenRunsItemAgain(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	s, g, k, id := kwGoal(t, store.CommandKeeperGate, task{id: "a"})
+	s, g, k, id := kwGoal(t, store.CommandRetryHeld, task{id: "a"})
 	a := store.TaskID(g, "a")
 	f := newFake(s)
 	kw := newFakeCommand(s)
@@ -113,7 +113,7 @@ func TestKeeperHostFailureHoldsRunUntilHostWorksThenRunsItemAgain(t *testing.T) 
 func TestKeeperHostFailureCheckPassingRetriesItemWithoutHold(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	s, g, k, id := kwGoal(t, store.CommandKeeperGate)
+	s, g, k, id := kwGoal(t, store.CommandRetryHeld)
 	f := newFake(s)
 	kw := newFakeCommand(s)
 	kw.release <- khfHostErr()

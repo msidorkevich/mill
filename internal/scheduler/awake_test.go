@@ -82,7 +82,7 @@ func TestAwakeHeldWhileTasksRunAndReleasedWhenTheyEnd(t *testing.T) {
 
 func TestAwakeHeldWhileCommandRunsAndReleasedWhenItEnds(t *testing.T) {
 	t.Parallel()
-	s, g, _, id := kwGoal(t, store.CommandKeeperGate)
+	s, g, _, id := kwGoal(t, store.CommandRetryHeld)
 	kw := newFakeCommand(s)
 	aw := &countingAwake{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: newFake(s).run, Sleep: pollSleep}

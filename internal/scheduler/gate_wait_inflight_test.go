@@ -218,7 +218,7 @@ func TestGateWaitInFlightTaskInOtherPhaseStillCounts(t *testing.T) {
 
 func TestGateWaitInFlightCommandStillCounts(t *testing.T) {
 	t.Parallel()
-	s, g, _, id := kwGoal(t, store.CommandKeeperGate, task{id: "a"}, task{id: "b"}, task{id: "c"})
+	s, g, _, id := kwGoal(t, store.CommandRetryHeld, task{id: "a"}, task{id: "b"}, task{id: "c"})
 	a, b, c := store.TaskID(g, "a"), store.TaskID(g, "b"), store.TaskID(g, "c")
 	r := gateWaitInFlightNew(s, a, b, c)
 	kw := newFakeCommand(s)

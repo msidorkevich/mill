@@ -1985,7 +1985,7 @@ func critPathOrder(sch store.Schedule, status map[string]string, fixGoals map[st
 const (
 	classAgent  = "agent"   // ci-fix: an agent slot under max_parallel
 	classGate   = "gate"    // gate: a machine-wide gate slot under max_parallel_gates
-	classNoSlot = "no-slot" // retry-held and keeper-gate: nothing more
+	classNoSlot = "no-slot" // retry-held: nothing more
 )
 
 // commandClass returns the slot class of a command of kind.
@@ -2027,7 +2027,7 @@ func (s *Scheduler) give(st *runState, r *commandRoom, agent, gate bool) error {
 // room in flight (under max_in_flight; a gate command of a task the run has in flight needs
 // none) and room in its slot class: a ci-fix command an agent slot, a gate command a gate
 // slot (store.TryGateSlot under max_parallel_gates, with store.KeeperGatePriority for a
-// verified or published task), a retry-held or keeper-gate command nothing more.
+// verified or published task), a retry-held command nothing more.
 //
 // Commands claimed earlier and still waiting for room (st.keeperWait, running in the store
 // under this run) start first, oldest first. Then, with a KindClaimer, the room of each class
@@ -2175,7 +2175,7 @@ func (s *Scheduler) takeRoom(bg context.Context, st *runState, w store.Command) 
 // roomByClass takes the room of each slot class into r and returns the kinds of the classes
 // with room, for a filtered claim: ci-fix with an agent slot, gate with a gate slot (taken only
 // while a gate command is queued, for the holder priority of the queued gate commands' tasks)
-// and retry-held and keeper-gate always; all of them only with room in flight, except that a
+// and retry-held always; all of them only with room in flight, except that a
 // gate command of a task the run has in flight needs none.
 func (s *Scheduler) roomByClass(bg context.Context, st *runState, r *commandRoom) ([]string, error) {
 	var kinds []string
@@ -2185,7 +2185,7 @@ func (s *Scheduler) roomByClass(bg context.Context, st *runState, r *commandRoom
 			r.agent = true
 			kinds = append(kinds, store.CommandCIFix)
 		}
-		kinds = append(kinds, store.CommandRetryHeld, store.CommandKeeperGate)
+		kinds = append(kinds, store.CommandRetryHeld)
 	}
 	ws, err := s.Store.CommandQueue(bg)
 	if err != nil {

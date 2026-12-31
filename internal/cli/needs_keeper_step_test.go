@@ -81,7 +81,7 @@ func TestNeedsKeeperStepListsQueuedAndRunningWork(t *testing.T) {
 	if _, _, err := s.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandCIFix, TaskID: "g1/b", Reason: "ci red"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandKeeperGate, TaskID: "g1/a", Reason: "gate"}, time.Now()); err != nil {
+	if _, _, err := s.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandRetryHeld, TaskID: "g1/a", Reason: "gate"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.ClaimCommand(ctx, store.Claimer{Owner: "w", PID: os.Getpid(), Executable: os.Args[0]}, time.Now()); err != nil {

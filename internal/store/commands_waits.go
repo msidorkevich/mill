@@ -77,19 +77,6 @@ func (s *Store) queuedCommandWait(ctx context.Context, tx *sql.Tx, id int64, kin
 			return fmt.Sprintf("its task runs another command (%s %d)", runKind, runID), nil
 		}
 	}
-	if kind == CommandKeeperGate {
-		var parent, pKind, pState string
-		err := tx.QueryRowContext(ctx, `SELECT w.task_id, w.kind, w.status FROM commands w JOIN deps d ON d.depends_on = w.task_id
-			WHERE d.task_id = ? AND w.status IN (?, ?) ORDER BY w.task_id, w.id LIMIT 1`,
-			taskID, CommandQueued, CommandRunning).Scan(&parent, &pKind, &pState)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
-			return "", fmt.Errorf("read why command %d waits: read the commands of the parents of %s: %w; check that the mill database is readable and retry", id, taskID, err)
-		default:
-			return fmt.Sprintf("its input is not ready: %s has a %s command %s", parent, pKind, pState), nil
-		}
-	}
 	if takesTaskClaim(kind, taskID) {
 		var command string
 		var pid int

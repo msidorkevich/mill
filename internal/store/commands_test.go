@@ -87,7 +87,7 @@ func TestCommandQueueTwiceWhileQueuedReturnsTheSameItem(t *testing.T) {
 		t.Errorf("second QueueCommand = (%d, %v), want (%d, false)", id2, queued2, id)
 	}
 	// Another kind on the same task is another item.
-	if id3, queued3 := kwQueue(t, st.a, CommandKeeperGate, "a-run", at); id3 == id || !queued3 {
+	if id3, queued3 := kwQueue(t, st.a, CommandRetryHeld, "a-run", at); id3 == id || !queued3 {
 		t.Errorf("QueueCommand of another kind = (%d, %v), want a new item", id3, queued3)
 	}
 	ws, err := st.a.CommandQueue(context.Background())
@@ -108,9 +108,9 @@ func TestCommandQueueTwiceWhileRunningReturnsTheRunningItem(t *testing.T) {
 	t.Parallel()
 	st := repoScopeSetup(t, nil)
 	at := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
-	id, _ := kwQueue(t, st.a, CommandKeeperGate, "a-run", at)
+	id, _ := kwQueue(t, st.a, CommandRetryHeld, "a-run", at)
 	kwStart(t, st.a, id, "worker", at.Add(time.Second))
-	if id2, queued := kwQueue(t, st.a, CommandKeeperGate, "a-run", at.Add(time.Minute)); id2 != id || queued {
+	if id2, queued := kwQueue(t, st.a, CommandRetryHeld, "a-run", at.Add(time.Minute)); id2 != id || queued {
 		t.Errorf("QueueCommand while running = (%d, %v), want (%d, false)", id2, queued, id)
 	}
 }
@@ -120,12 +120,12 @@ func TestCommandQueueAgainAfterFinishAddsANewItem(t *testing.T) {
 	ctx := context.Background()
 	st := repoScopeSetup(t, nil)
 	at := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
-	id, _ := kwQueue(t, st.a, CommandKeeperGate, "a-run", at)
+	id, _ := kwQueue(t, st.a, CommandRetryHeld, "a-run", at)
 	kwStart(t, st.a, id, "worker", at)
 	if err := st.a.FinishCommand(ctx, id, CommandDone, "passed", "", at.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if id2, queued := kwQueue(t, st.a, CommandKeeperGate, "a-run", at.Add(2*time.Minute)); id2 == id || !queued {
+	if id2, queued := kwQueue(t, st.a, CommandRetryHeld, "a-run", at.Add(2*time.Minute)); id2 == id || !queued {
 		t.Errorf("QueueCommand after finish = (%d, %v), want a new item", id2, queued)
 	}
 }
@@ -144,16 +144,16 @@ func TestCommandQueueListsActiveItemsOfTheRepositoryOldestFirst(t *testing.T) {
 	ctx := context.Background()
 	st := repoScopeSetup(t, nil)
 	t0 := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
-	newer, _ := kwQueue(t, st.a, CommandKeeperGate, "a-run", t0.Add(3*time.Minute))
+	newer, _ := kwQueue(t, st.a, CommandRetryHeld, "a-run", t0.Add(3*time.Minute))
 	older, _ := kwQueue(t, st.a, CommandCIFix, "a-pending", t0.Add(time.Minute))
 	running, _ := kwQueue(t, st.a, CommandCIFix, "a-rev", t0.Add(2*time.Minute))
 	kwStart(t, st.a, running, "worker", t0.Add(4*time.Minute))
-	finished, _ := kwQueue(t, st.a, CommandKeeperGate, "a-rev", t0)
+	finished, _ := kwQueue(t, st.a, CommandRetryHeld, "a-rev", t0)
 	kwStart(t, st.a, finished, "worker", t0)
 	if err := st.a.FinishCommand(ctx, finished, CommandFailed, "gate failed", "", t0.Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	other, _ := kwQueue(t, st.b, CommandKeeperGate, "b-run", t0)
+	other, _ := kwQueue(t, st.b, CommandRetryHeld, "b-run", t0)
 
 	ws, err := st.a.CommandQueue(ctx)
 	if err != nil {
@@ -199,7 +199,7 @@ func TestCommandFinishRejectsAStateOtherThanDoneOrFailed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := repoScopeSetup(t, nil)
-	id, _ := kwQueue(t, st.a, CommandKeeperGate, "a-run", fixed)
+	id, _ := kwQueue(t, st.a, CommandRetryHeld, "a-run", fixed)
 	kwStart(t, st.a, id, "worker", fixed)
 	for _, state := range []string{CommandQueued, CommandRunning, "cancelled", ""} {
 		err := st.a.FinishCommand(ctx, id, state, "", "", fixed)
@@ -220,13 +220,13 @@ func TestCommandFinishRejectsAnItemNotRunning(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := repoScopeSetup(t, nil)
-	queued, _ := kwQueue(t, st.a, CommandKeeperGate, "a-run", fixed)
+	queued, _ := kwQueue(t, st.a, CommandRetryHeld, "a-run", fixed)
 	done, _ := kwQueue(t, st.a, CommandCIFix, "a-run", fixed)
 	kwStart(t, st.a, done, "worker", fixed)
 	if err := st.a.FinishCommand(ctx, done, CommandDone, "ok", "", fixed); err != nil {
 		t.Fatal(err)
 	}
-	other, _ := kwQueue(t, st.b, CommandKeeperGate, "b-run", fixed)
+	other, _ := kwQueue(t, st.b, CommandRetryHeld, "b-run", fixed)
 	kwStart(t, st.b, other, "worker", fixed)
 	for _, c := range []struct {
 		name string

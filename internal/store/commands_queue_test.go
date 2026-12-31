@@ -118,7 +118,7 @@ func TestCommandSkipEndsARunningCommandAndReleasesOnlyItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := repoScopeSetup(t, nil)
-	id, _ := kwQueue(t, st.a, CommandKeeperGate, "a-run", fixed)
+	id, _ := kwQueue(t, st.a, CommandRetryHeld, "a-run", fixed)
 	c := kwcClaimer(1)
 	if w, ok := kwcClaim(t, st.a, c, fixed); !ok || w.ID != id {
 		t.Fatalf("ClaimCommand = %+v, %v; want command %d", w, ok, id)
@@ -209,5 +209,19 @@ func TestCommandGateWithoutATaskIsARepositoryCommandOfItsRepositoryOnly(t *testi
 	}
 	if _, _, err := st.a.QueueCommand(ctx, QueueSpec{Kind: CommandCIFix}, fixed); err == nil || !strings.Contains(err.Error(), "task id is empty") {
 		t.Errorf("QueueCommand(ci-fix without a task) error = %v, want one saying the task id is empty", err)
+	}
+}
+
+func TestQueueCommandRejectsRemovedKeeperGateKind(t *testing.T) {
+	t.Parallel()
+	st := repoScopeSetup(t, nil)
+	_, _, err := st.a.QueueCommand(context.Background(), QueueSpec{Kind: "keeper-gate", TaskID: "a-run", Reason: "r"}, time.Now())
+	if err == nil {
+		t.Fatal("QueueCommand accepted kind keeper-gate, want an error")
+	}
+	for _, want := range []string{CommandCIFix, CommandRetryHeld, CommandGate} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not list kind %q", err, want)
+		}
 	}
 }

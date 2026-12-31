@@ -66,38 +66,13 @@ func TestQueuedCommandWaitsTaskRunsAnotherCommand(t *testing.T) {
 	}
 }
 
-func TestQueuedCommandWaitsKeeperGateInputNotReady(t *testing.T) {
-	t.Parallel()
-	s := claimStore(t, nil, "p", "c")
-	// c depends on p; written directly, as only goal tasks get dependencies through the API.
-	if _, err := s.DB().Exec(`INSERT INTO deps (task_id, depends_on) VALUES ('c', 'p')`); err != nil {
-		t.Fatal(err)
-	}
-	parentCmd, _ := kwQueue(t, s, CommandCIFix, "p", cwAt)
-	gate, _ := kwQueue(t, s, CommandKeeperGate, "c", cwAt.Add(time.Minute))
-	cwClaim(t, s, "c", "run", 4242) // a later reason
-	want := map[int64]string{
-		parentCmd: cwExecutor,
-		gate:      "its input is not ready: p has a ci-fix command queued",
-	}
-	if got := cwWaits(t, s, 2); !reflect.DeepEqual(got, want) {
-		t.Errorf("waits = %v, want %v", got, want)
-	}
-
-	kwStart(t, s, parentCmd, "owner-1", cwAt)
-	want = map[int64]string{gate: "its input is not ready: p has a ci-fix command running"}
-	if got := cwWaits(t, s, 2); !reflect.DeepEqual(got, want) {
-		t.Errorf("after the parent's command starts: waits = %v, want %v", got, want)
-	}
-}
-
 func TestQueuedCommandWaitsTaskClaimed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := claimStore(t, nil, "a", "b", "c")
 	fix, _ := kwQueue(t, s, CommandCIFix, "a", cwAt)
 	held, _ := kwQueue(t, s, CommandRetryHeld, "b", cwAt)
-	kg, _ := kwQueue(t, s, CommandKeeperGate, "c", cwAt)
+	kg, _ := kwQueue(t, s, CommandRetryHeld, "c", cwAt)
 	gate, _, err := s.QueueCommand(ctx, QueueSpec{Kind: CommandGate, TaskID: "a", Key: "gate a"}, cwAt)
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +120,7 @@ func TestQueuedCommandWaitsOtherwiseWaitsForTheExecutor(t *testing.T) {
 	t.Parallel()
 	s := claimStore(t, nil, "a", "b")
 	fix, _ := kwQueue(t, s, CommandCIFix, "a", cwAt)
-	kg, _ := kwQueue(t, s, CommandKeeperGate, "b", cwAt)
+	kg, _ := kwQueue(t, s, CommandRetryHeld, "b", cwAt)
 	want := map[int64]string{fix: cwExecutor, kg: cwExecutor}
 	if got := cwWaits(t, s, 1); !reflect.DeepEqual(got, want) {
 		t.Errorf("waits = %v, want %v", got, want)
