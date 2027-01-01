@@ -225,7 +225,7 @@ func TestWaitReasonClearedWhenItsRunnerIsHeld(t *testing.T) {
 	}
 }
 
-func TestWaitReasonClearedWhenADependencyIsReopened(t *testing.T) {
+func TestWaitReasonNamesAReopenedDependency(t *testing.T) {
 	t.Parallel()
 	s, g := newGoal(t, task{id: "d"}, task{id: "a", owns: []string{"x.go"}},
 		task{id: "b", owns: []string{"x.go"}, deps: []string{"d"}})
@@ -243,7 +243,7 @@ func TestWaitReasonClearedWhenADependencyIsReopened(t *testing.T) {
 	if id := f.waitStartUntil(t, ended); id != d {
 		t.Fatalf("started %s, want %s", id, d)
 	}
-	swrAwait(t, s, b, "", ended)
+	swrAwait(t, s, b, "waiting for "+d+" to be published again", ended)
 	f.release[d] <- store.TaskVerified
 	f.release[a] <- store.TaskVerified
 	swrEnd(t, s, ch, a, b, d)
