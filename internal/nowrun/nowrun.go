@@ -5,6 +5,7 @@ package nowrun
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
@@ -31,21 +32,26 @@ const (
 // whether nothing will end that wait; the Waits of a dead one says why. Position is the place, from
 // 1, of a queued command that waits only for a slot in the order they start, 0 in other rows.
 // Holder is "" when this process holds the command. Busy is whether something runs on the task of a
-// wait row, so the operator cannot act on it yet.
+// wait row, so the operator cannot act on it yet. Branches are the task ids a combined check probe
+// merges, on its row and on the row of its step; nil for any other row.
 type Row struct {
-	Kind   Kind
-	TaskID string
-	What   string
-	State  string
-	Holder string
-	Waits  string
-	Dead   bool
-	Wait   store.Wait
-	PID    int
-	Since  time.Time
+	Kind     Kind
+	TaskID   string
+	What     string
+	State    string
+	Holder   string
+	Waits    string
+	Dead     bool
+	Wait     store.Wait
+	PID      int
+	Since    time.Time
+	Branches []string
 
 	Position int
 	Busy     bool
+
+	commandID int64 // the command of a command row, 0 in other rows and the row of a step
+	step      bool  // the row is the step of the running command before it
 }
 
 // Options holds what Rows needs besides the store.
@@ -99,6 +105,9 @@ func Line(r Row, now time.Time) string {
 		return r.What
 	case KindCommand:
 		task := r.TaskID
+		if len(r.Branches) > 0 {
+			task = strings.Join(r.Branches, ", ")
+		}
 		if task == "" {
 			task = "repo"
 		}

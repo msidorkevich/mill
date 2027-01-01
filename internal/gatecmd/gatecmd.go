@@ -62,6 +62,8 @@ type Input struct {
 	// Awaited says that the caller that queued the gate waits for it and acts on its result
 	// (publish.GateAtHead), as a task's attempt does (see AwaitedByAttempt).
 	Awaited bool `json:"awaited,omitempty"`
+	// Branches are the task ids a combined check probe merges (see CombinedProbe).
+	Branches []string `json:"branches,omitempty"`
 	// Root is the repository Queue resolves Commit's tree in. It is not stored: RunQueued
 	// works in Deps.Paths.Root.
 	Root string `json:"-"`
@@ -113,6 +115,10 @@ func Queue(ctx context.Context, s *store.Store, spec Input, priority int, reason
 	return id, nil
 }
 
+// CombinedLabel is the label of a repository gate that is a combined check probe: one gate that
+// merges the checks of several task branches (Input.Branches).
+const CombinedLabel = "combined check"
+
 // AwaitedByAttempt reports whether c is the gate command of a task's attempt: one a pipeline
 // queued with its triage (Input.Triage) and waits for itself, acting on its result. So is the
 // gate of a head that the one who queued it waits for (Input.Awaited). A gate command whose input cannot be read counts as not awaited by an attempt.
@@ -122,6 +128,17 @@ func AwaitedByAttempt(c store.Command) bool {
 		return false
 	}
 	return in.Triage != nil || in.Awaited
+}
+
+// CombinedProbe reports whether c is a combined check probe: a repository gate command (no task)
+// labelled CombinedLabel. branches are the task ids it merges, nil for the base alone or for a
+// probe queued before Input.Branches existed. A command whose input cannot be read is not a probe.
+func CombinedProbe(c store.Command) (branches []string, ok bool) {
+	var in Input
+	if c.Kind != store.CommandGate || c.TaskID != "" || json.Unmarshal(c.Input, &in) != nil || in.Label != CombinedLabel {
+		return nil, false
+	}
+	return in.Branches, true
 }
 
 // Deps is what RunQueued needs.

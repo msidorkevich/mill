@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
@@ -141,9 +140,7 @@ func join(groups [groupCount][][]Row) []Row {
 }
 
 // isStep reports whether r is the row of the step of the running command before it.
-func isStep(r Row) bool {
-	return r.Kind == KindCommand && r.State == store.CommandRunning && !slices.Contains(store.CommandKinds, r.What)
-}
+func isStep(r Row) bool { return r.step }
 
 // ownerPrefix is the part of a claim owner that names its process: all but the last nonce.
 func ownerPrefix(owner string) string { return owner[:strings.LastIndex(owner, "-")+1] }
@@ -170,14 +167,10 @@ func startOrder(ctx context.Context, s *store.Store, units [][]Row) error {
 	if err != nil {
 		return err
 	}
-	type key struct {
-		kind, task string
-		queued     time.Time
-	}
-	first := map[key]bool{}
+	first := map[int64]bool{} // by command id
 	for _, c := range cmds {
 		if c.Priority > 0 {
-			first[key{c.Kind, c.TaskID, c.QueuedAt}] = true
+			first[c.ID] = true
 		}
 	}
 	for _, u := range units {
@@ -190,11 +183,11 @@ func startOrder(ctx context.Context, s *store.Store, units [][]Row) error {
 			return fmt.Errorf("read task %s for when its %s starts: %w", r.TaskID, r.What, err)
 		}
 		if t.Status == store.TaskVerified || store.IsPublished(t.Status) {
-			first[key{r.What, r.TaskID, r.Since}] = true
+			first[r.commandID] = true
 		}
 	}
 	rank := func(u []Row) int {
-		if first[key{u[0].What, u[0].TaskID, u[0].Since}] {
+		if first[u[0].commandID] {
 			return 0
 		}
 		return 1
