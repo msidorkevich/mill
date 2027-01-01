@@ -426,6 +426,44 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 - **CQ9. The queue shows what mill is doing.** `mill watch`, `mill needs` and the TUI show the
   running and queued commands: kind, task, holder, elapsed time, and for a queued command why it
   waits (its slot class is full, its task runs another command, or its input is not ready).
+- **CQ10. A wait is data.** Every task or command that waits records what it waits on as a kind
+  and a reference, not as free text: a command (its id), a CI run of a head, a PR merge, a slot
+  class, a budget, a combined check with its tasks, a red base head, or the operator. One function
+  derives the wait from the store; `mill watch`, `mill needs`, the TUI and the wait reasons all
+  print it.
+- **CQ11. No dead waits.** The pass decides from the stored state alone; no decision depends on
+  something a process remembered between passes ("re-published when the gate ends"). A wait whose
+  reference is gone (no such command queued or running, no CI run for that head, a merged PR) is
+  a dead wait: the pass decides again and enqueues what the state needs, and the wait is recorded
+  as an event. Only a wait on the operator or on a merge lasts until a person acts.
+
+### Core and effects (CO)
+
+- **CO1. A pure core.** mill's decisions live in `internal/core/...`: given plain data (the
+  state of goals, tasks, attempts, branches, PRs, CI, commands and the clock's current time),
+  a core function returns values (the next state, the commands to run, a verdict, a message). A
+  core function reads no file, starts no process, opens no database or network connection, reads
+  no clock or environment, and starts no goroutine.
+- **CO2. Effects at the edge.** Everything that touches the outside world lives in
+  `internal/shell/...`: the store, git, the forge and its hooks, agents and other processes,
+  the clock, the file system, configuration, the CLI and the TUI. Shell code turns what happened
+  into events, asks the core what follows, and carries out the commands the core returns. It
+  makes no decisions of its own.
+- **CO3. The boundary is enforced.** `make check` fails when a package under `internal/core`
+  imports, directly or through another package, anything outside the core and an allowlist of
+  pure standard library packages, or calls an effectful function of an allowed package
+  (`time.Now`, `time.Sleep`, `os.Getenv`, printing). The check runs in every gate and in CI, so
+  no change can add an effect to the core.
+- **CO4. Domain models are state machines.** Goal, task, attempt, review (PR), command and
+  combined check each have an enumerated set of states and one pure transition function
+  `(state, event) -> (state, commands, error)`. A transition the machine does not allow is an
+  error, never a silent change.
+- **CO5. The stored state is checked.** `mill doctor` checks every stored record against its
+  machine and the invariants between machines (a published task has a PR; a landed task's
+  commit is in its base; a running command has a live holder) and names each violation.
+- **CO6. Every wait has a way out.** A test enumerates every non-terminal state of every machine
+  and fails unless each has a transition that needs no person, except waiting for a merge and
+  the states that name the operator as their reason.
 
 ### Hooks (HK)
 
@@ -699,6 +737,12 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   - conflicts;
   - a semantic conflict that only the combined check catches.
 - **TS3.** A crash/restart test that kills mill mid-run.
+- **TS4. Tests cover behaviour.** A behaviour is tested in the package that owns the decision,
+  as a unit test; a fixed bug gets a test of the corrected behaviour there, not a test named
+  after the incident.
+- **TS5. Three layers.** Unit tests of decisions (most tests); a few integration tests per
+  adapter against the real thing (git, SQLite, a forge script), whose number follows the
+  adapters, not the features; end-to-end tests only for happy paths across components.
 
 ## 4. Non-goals for now
 

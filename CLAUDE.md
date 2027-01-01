@@ -18,6 +18,9 @@ mill is a Go CLI (Go 1.27, module `github.com/msidorkevich/mill`). Requirements:
 - Name tests by the behaviour they cover (`TestRetryContinuesOnSameBranch`), never after
   milestones or tickets.
 - Tests assert outcomes (output, exit codes, DB rows, files), not internals.
+- Test a behaviour in the package that owns the decision, as a unit test. End-to-end tests cover
+  only happy paths across components. A fixed bug gets a test of the corrected behaviour, not a
+  test named after the incident.
 - Tests use temporary directories and temporary git repos only. Never touch `~/.mill`, the
   repo's own `.mill/`, `~/.claude` or the network.
 - No real agent calls in tests: use the fake runner (`internal/runner/fake.go`).
