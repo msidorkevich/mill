@@ -957,7 +957,7 @@ func runGoalShow(ctx context.Context, env Env, args []string) int {
 	if *asJSON {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(goalDoc{schemaGoal, v.Goal, v.Usage, v.Tasks}); err != nil {
+		if err := enc.Encode(goalDoc{schemaGoal, v.Goal, v.Usage, v.Tasks, v.FollowUps}); err != nil {
 			return fail(err)
 		}
 		return ExitOK
@@ -1083,6 +1083,9 @@ type goalView struct {
 	// Planned is the planned tasks of a draft goal that has no task rows; only
 	// `mill goal show` (text) reads it.
 	Planned []planview.Task
+	// FollowUps are the non-blocking verifier findings recorded for the goal's tasks, never
+	// nil.
+	FollowUps []store.FollowUp
 }
 
 func loadGoalView(ctx context.Context, s *store.Store, id string) (goalView, error) {
@@ -1119,6 +1122,9 @@ func loadGoalView(ctx context.Context, s *store.Store, id string) (goalView, err
 		}
 		_, l := store.SplitTaskID(t.ID)
 		v.Tasks = append(v.Tasks, goalTask{TaskSummary: sumByID[t.ID], LocalID: l, DependsOn: local})
+	}
+	if v.FollowUps, err = s.GoalFollowUps(ctx, id); err != nil {
+		return v, err
 	}
 	return v, nil
 }
@@ -1212,6 +1218,7 @@ func printGoalView(w io.Writer, v goalView) {
 		}
 		fmt.Fprintf(w, "%s: %s\n", r.LocalID, reason)
 	}
+	printFollowUps(w, v.FollowUps)
 	if len(v.ForgeWaits) == 0 {
 		return
 	}
@@ -1232,6 +1239,25 @@ func printGoalView(w io.Writer, v goalView) {
 			}
 			fmt.Fprintf(w, "  %s\n", line)
 		}
+	}
+}
+
+// printFollowUps prints one line per follow-up, and nothing without any.
+func printFollowUps(w io.Writer, followUps []store.FollowUp) {
+	if len(followUps) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nFollow-ups (non-blocking verifier findings)")
+	for _, f := range followUps {
+		_, local := store.SplitTaskID(f.TaskID)
+		where := ""
+		switch {
+		case f.File != "" && f.Line != 0:
+			where = fmt.Sprintf("%s:%d: ", f.File, f.Line)
+		case f.File != "":
+			where = f.File + ": "
+		}
+		fmt.Fprintf(w, "  %s  %s%s\n", local, where, strings.ReplaceAll(f.Issue, "\n", "\n    "))
 	}
 }
 

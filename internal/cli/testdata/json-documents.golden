@@ -216,6 +216,14 @@ mill/goal-list@1 .goals[].usage.cost_usd number
 mill/goal-list@1 .goals[].usage.input_tokens number
 mill/goal-list@1 .goals[].usage.output_tokens number
 mill/goal-list@1 .schema string
+mill/goal@1 .follow_ups array
+mill/goal@1 .follow_ups[] object
+mill/goal@1 .follow_ups[].at string
+mill/goal@1 .follow_ups[].attempt number
+mill/goal@1 .follow_ups[].file string,omitempty
+mill/goal@1 .follow_ups[].issue string
+mill/goal@1 .follow_ups[].line number,omitempty
+mill/goal@1 .follow_ups[].task_id string
 mill/goal@1 .goal object
 mill/goal@1 .goal.created_at string
 mill/goal@1 .goal.id string
