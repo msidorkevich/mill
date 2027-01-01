@@ -27,6 +27,7 @@ import (
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/waits"
 )
 
 func runPlan(ctx context.Context, env Env, args []string) int {
@@ -967,12 +968,14 @@ func runGoalShow(ctx context.Context, env Env, args []string) int {
 			return fail(err)
 		}
 	}
-	ids := make([]string, len(v.Tasks))
-	for i, t := range v.Tasks {
-		ids[i] = t.ID
+	var waiting []string
+	for _, t := range goalTasks {
+		if t.Status == store.TaskPending || t.Status == store.TaskVerified && t.Approved {
+			waiting = append(waiting, t.ID)
+		}
 	}
-	if v.Waiting, err = s.ApprovalWaitingReasons(ctx, ids); err != nil {
-		return fail(fmt.Errorf("read why the approved tasks of %s wait: %w", id, err))
+	if v.Waiting, err = cstWaitTexts(ctx, s, waiting, waitOptions(s, paths.Root, cfg, env.now)); err != nil {
+		return fail(err)
 	}
 	claims, err := s.ClaimedTasks(ctx)
 	if err != nil {
@@ -1063,8 +1066,8 @@ type goalView struct {
 	Goal  store.Goal
 	Usage budget.Usage
 	Tasks []goalTask
-	// Waiting is why each verified, approved task waits in the approval queue, by full task
-	// id; only `mill goal show` (text) reads it.
+	// Waiting is the text of what each pending and each verified, approved task waits on, by
+	// full task id; only `mill goal show` (text) reads it.
 	Waiting map[string]string
 	// Moving is the move phase of each task a live process has claimed ("" when it moves
 	// none), by full task id; only `mill goal show` (text) reads it.
@@ -1127,6 +1130,22 @@ func loadGoalView(ctx context.Context, s *store.Store, id string) (goalView, err
 		return v, err
 	}
 	return v, nil
+}
+
+// cstWaitTexts returns the text of what each of the tasks ids waits on, as internal/waits
+// derives it, by task id. A task that waits on nothing is not in the map.
+func cstWaitTexts(ctx context.Context, s *store.Store, ids []string, o waits.Options) (map[string]string, error) {
+	out := map[string]string{}
+	for _, id := range ids {
+		w, ok, err := waits.Of(ctx, s, id, o)
+		if err != nil {
+			return nil, fmt.Errorf("read what %s waits on: %w", id, err)
+		}
+		if ok {
+			out[id] = w.Text()
+		}
+	}
+	return out, nil
 }
 
 // printPlannedTasks prints the tasks a draft goal's plan would create, with their estimated
@@ -1206,9 +1225,6 @@ func printGoalView(w io.Writer, v goalView) {
 	first := true
 	for _, r := range v.Tasks {
 		reason := v.Waiting[r.ID]
-		if r.Status == store.TaskPending && r.WaitReason != "" {
-			reason = r.WaitReason
-		}
 		if reason == "" {
 			continue
 		}
