@@ -2,9 +2,11 @@ package keeper
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
@@ -52,6 +54,76 @@ func TestReadyRecordsNoCombinedWaitForOtherSkips(t *testing.T) {
 	r.readyPass(t) // skipped: already marked ready
 	if got := rwrWaitReason(t, r, taskID); got != "" {
 		t.Fatalf("WaitReason = %q, want none for a task that is already marked ready", got)
+	}
+}
+
+// ktrWait returns the wait recorded for task id, nil when none is.
+func ktrWait(t *testing.T, r *readyEnv, id string) *store.Wait {
+	t.Helper()
+	task, err := r.o.Store.GetTask(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task.Wait
+}
+
+// ktrWantWait checks that the wait recorded for g1/a is want and that its text is the reason
+// of the task's logged skip at its published commit.
+func ktrWantWait(t *testing.T, r *readyEnv, want store.Wait) {
+	t.Helper()
+	if got := ktrWait(t, r, taskID); got == nil || !got.Equal(want) {
+		t.Fatalf("wait = %+v, want %+v\n%s", got, want, r.out)
+	}
+	line := taskID + ": not marked ready for review at " + strx.Short(kpsBranch(t, r.env).PublishedSHA) + ": " + want.Text()
+	if !strings.Contains(r.out.String(), line) {
+		t.Fatalf("output lacks %q:\n%s", line, r.out)
+	}
+}
+
+func TestReadyRecordsTheCombinedWaitAsData(t *testing.T) {
+	t.Parallel()
+	r := readySetup(t)
+	other, _ := otherGoalTask(t, r, "shared.txt", "other side\n")
+	r.publishA(t, store.TaskCIGreen)
+	r.readyPass(t)
+	ktrWantWait(t, r, store.Wait{Kind: store.WaitCombined, Tasks: []string{other}, Head: headOf(t, r, taskID),
+		Base: git(t, r.root, "rev-parse", "refs/remotes/origin/main"), Detail: "shared.txt"})
+}
+
+func TestReadyRecordsTheRegateWaitUntilTheGateEnds(t *testing.T) {
+	t.Parallel()
+	r := readySetup(t)
+	r.o.QueueWork = true
+	r.publishA(t, store.TaskCIGreen)
+	// The head moves past its last gate before a gate command is queued.
+	gated := kpsBranch(t, r.env).HeadSHA
+	head := r.moveHeadPastPublished(t)
+	rdwSetGate(t, r, gated)
+	want := store.Wait{Kind: store.WaitCommand, For: store.CommandGate, Head: head}
+	r.readyPass(t)
+	ktrWantWait(t, r, want)
+	if text := "its head " + strx.Short(head) + " is re-gated; it is re-published when the gate ends"; want.Text() != text {
+		t.Fatalf("text = %q, want %q", want.Text(), text)
+	}
+
+	// A later pass records the command once it is queued.
+	rdwQueueGate(t, r)
+	q, err := r.o.Store.CommandQueue(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want.Ref = strconv.FormatInt(q[0].ID, 10)
+	r.readyPass(t)
+	ktrWantWait(t, r, want)
+
+	// The command ends and the head is gated: nothing is waited for.
+	if err := r.o.Store.SkipCommand(context.Background(), rdwClaimGate(t, r), "ended by the test", time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	rdwSetGate(t, r, head)
+	r.readyPass(t)
+	if got := ktrWait(t, r, taskID); got != nil {
+		t.Fatalf("wait = %+v, want it cleared once the gate ended\n%s", got, r.out)
 	}
 }
 
@@ -139,6 +211,9 @@ func TestReadyRecordsNoCombinedWaitForAnUnlandedDependency(t *testing.T) {
 	r.readyPass(t)
 	if !strings.Contains(r.out.String(), readyChild+": not marked ready for review at "+strx.Short(pub)+": waits for "+taskID+" to land") {
 		t.Fatalf("output does not log that %s waits for %s to land:\n%s", readyChild, taskID, r.out)
+	}
+	if got := ktrWait(t, r, readyChild); got != nil {
+		t.Fatalf("wait = %+v, want none for a task that waits for its dependency to land", got)
 	}
 	if got := rwrWaitReason(t, r, readyChild); got != "" {
 		t.Fatalf("WaitReason = %q, want none for a task that waits for its dependency to land", got)
