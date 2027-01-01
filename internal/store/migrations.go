@@ -481,7 +481,7 @@ CREATE INDEX IF NOT EXISTS task_budget_grants_task ON task_budget_grants(task_id
 	// 40: the approved attempt of a task blocked because publishing it failed (see
 	// BlockPublish), 0 when none. An older mill ignores it.
 	{Additive: true, Backfill: addPublishBlockedColumn},
-	// 41: why a ready pending task does not start (see SetWaitReason), '' when nothing is
+	// 41: why a ready pending task does not start (the older form of Task.Wait), '' when nothing is
 	// recorded. An older mill ignores it.
 	{Additive: true, Backfill: addWaitReasonColumn},
 	// 42: the queue of keeper work (see QueueCommand): a CI fix or a gate the keeper asks

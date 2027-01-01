@@ -10,10 +10,6 @@ import (
 	"time"
 )
 
-// BaseRedWaitPrefix starts the wait reason of a task the scheduler holds because the CI of
-// its base branch is red.
-const BaseRedWaitPrefix = "base branch red: "
-
 // The states of a base branch's CI (BaseCI.State).
 const (
 	BaseCIRed     = "red"

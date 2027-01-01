@@ -107,7 +107,7 @@ func brpAllHeld(t *testing.T, s *store.Store) bool {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tk.Status != store.TaskPending || !strings.HasPrefix(tk.WaitReason, store.BaseRedWaitPrefix) {
+		if tk.Status != store.TaskPending || tk.Wait == nil || tk.Wait.Kind != store.WaitBaseRed {
 			return false
 		}
 	}
@@ -164,7 +164,7 @@ func TestRunStartsPendingTasksHeldForAStaleRedBase(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.HasPrefix(tk.WaitReason, store.BaseRedWaitPrefix) {
+		if tk.Wait != nil && tk.Wait.Kind == store.WaitBaseRed {
 			t.Errorf("%s wait reason = %q after the base went green, want the base-red reason cleared", id, tk.WaitReason)
 		}
 	}

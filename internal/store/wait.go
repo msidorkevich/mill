@@ -309,10 +309,9 @@ func decodeWait(id, raw string) (*Wait, error) {
 }
 
 // SetWait records what task id waits on (Task.Wait, and Task.WaitReason as its Text) while the
-// task is pending, published, ci-green or ci-red; a zero w clears it, and a reason recorded
-// by SetWaitReason or SetReadyWait with it. It writes only when the value differs, appends no
-// event and leaves updated_at alone, as the task itself does not change. A task in another
-// status is left as it is, without an error.
+// task is pending, published, ci-green or ci-red; a zero w clears it. It writes only when the
+// value differs, appends no event and leaves updated_at alone, as the task itself does not
+// change. A task in another status is left as it is, without an error.
 func (s *Store) SetWait(ctx context.Context, id string, w Wait) error {
 	raw := ""
 	if !w.IsZero() {
@@ -325,10 +324,10 @@ func (s *Store) SetWait(ctx context.Context, id string, w Wait) error {
 		}
 		raw = string(b)
 	}
-	var status, cur, reason string
+	var status, cur string
 	var repo Repo
-	err := s.db.QueryRowContext(ctx, `SELECT status, wait, wait_reason, repo_root, repo_remote FROM tasks WHERE id = ?`, id).
-		Scan(&status, &cur, &reason, &repo.Root, &repo.Remote)
+	err := s.db.QueryRowContext(ctx, `SELECT status, wait, repo_root, repo_remote FROM tasks WHERE id = ?`, id).
+		Scan(&status, &cur, &repo.Root, &repo.Remote)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("set wait of task %s: %w", id, ErrNotFound)
 	}
@@ -341,14 +340,24 @@ func (s *Store) SetWait(ctx context.Context, id string, w Wait) error {
 	if status != TaskPending && !IsPublished(status) {
 		return nil
 	}
-	if cur == raw && reason == "" {
+	if cur == raw {
 		return nil
 	}
 	// The status is checked again: the task may have started or landed since it was read.
-	if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET wait = ?, wait_reason = ''
-		WHERE id = ? AND status IN (?, ?, ?, ?) AND (wait <> ? OR wait_reason <> '')`,
+	if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET wait = ?
+		WHERE id = ? AND status IN (?, ?, ?, ?) AND wait <> ?`,
 		raw, id, TaskPending, TaskPublished, TaskCIGreen, TaskCIRed, raw); err != nil {
 		return fmt.Errorf("set wait of task %s: %w; check that the mill database is writable and retry", id, err)
+	}
+	return nil
+}
+
+// clearWaitsTx clears the wait of every task of the store's repository: the run that recorded
+// it is gone. It clears the wait_reason column an older mill reads too.
+func (s *Store) clearWaitsTx(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET wait_reason = '', wait = '' WHERE (wait_reason <> '' OR wait <> '') AND `+s.repoCond("repo_root"),
+		s.repoArgs()...); err != nil {
+		return fmt.Errorf("clear the wait reasons: %w", err)
 	}
 	return nil
 }

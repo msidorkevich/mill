@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -9,6 +10,40 @@ import (
 )
 
 var swtWait = Wait{Kind: WaitTask, Tasks: []string{"g1/b"}, Detail: "internal/<x>/**"}
+
+func swrTask(t *testing.T, s *Store, id string) Task {
+	t.Helper()
+	task, err := s.GetTask(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task
+}
+
+func swrEvents(t *testing.T, s *Store) (n int) {
+	t.Helper()
+	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM events`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// swtSetOld writes reason to the wait_reason column of id, as an older mill did.
+func swtSetOld(t *testing.T, s *Store, id, reason string) {
+	t.Helper()
+	if _, err := s.DB().Exec(`UPDATE tasks SET wait_reason = ? WHERE id = ?`, reason, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// swtOld reads the wait_reason column of id, which an older mill shows.
+func swtOld(t *testing.T, s *Store, id string) (reason string) {
+	t.Helper()
+	if err := s.DB().QueryRow(`SELECT wait_reason FROM tasks WHERE id = ?`, id).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	return reason
+}
 
 func swtSet(t *testing.T, s *Store, id string, w Wait) {
 	t.Helper()
@@ -201,34 +236,71 @@ func TestWaitClearedByRecoveryOfItsRepository(t *testing.T) {
 	swtCheckTask(t, st.b, "b-pending", &swtWait)
 }
 
-func TestWaitAndWaitReasonReplaceEachOther(t *testing.T) {
+func TestWaitReasonJSONFieldIsTheTextOfTheWait(t *testing.T) {
 	t.Parallel()
-	for status, set := range map[string]func(*testing.T, *Store, string, string){
-		TaskPending: swrSet, TaskPublished: rwSet,
-	} {
+	s := repoScopeSetup(t, nil).a
+	swtSetOld(t, s, "a-pending", "waiting: x")
+	for _, w := range []Wait{{}, swtWait} {
+		swtSet(t, s, "a-pending", w)
+		b, err := json.Marshal(swrTask(t, s, "a-pending"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			WaitReason string `json:"wait_reason"`
+		}
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.WaitReason != w.Text() {
+			t.Errorf("wait_reason with wait %+v = %q, want %q", w, got.WaitReason, w.Text())
+		}
+	}
+}
+
+func TestWaitOfAnOlderMillIsNotShown(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{TaskPending, TaskPublished} {
 		t.Run(status, func(t *testing.T) {
 			t.Parallel()
 			s := repoScopeSetup(t, nil).a
 			if status != TaskPending {
 				storeSeedStatus(t, s, "a-pending", status)
 			}
-			reason := func(want string) {
-				t.Helper()
-				if got := swrTask(t, s, "a-pending"); got.Wait != nil || got.WaitReason != want {
-					t.Errorf("wait = %+v, reason %q; want only the reason %q", got.Wait, got.WaitReason, want)
+			swtSetOld(t, s, "a-pending", "waiting: x")
+			swtCheckTask(t, s, "a-pending", nil)
+			swtCheckSummary(t, s, "a-pending", status, nil)
+			// Neither setting nor clearing a wait writes the old column.
+			for _, w := range []Wait{swtWait, {}} {
+				swtSet(t, s, "a-pending", w)
+				if got := swtOld(t, s, "a-pending"); got != "waiting: x" {
+					t.Errorf("old column after SetWait(%+v) = %q, want it left alone", w, got)
 				}
 			}
-			set(t, s, "a-pending", "waiting: x")
-			swtSet(t, s, "a-pending", swtWait)
-			swtCheckTask(t, s, "a-pending", &swtWait)
-			set(t, s, "a-pending", "waiting: x")
-			reason("waiting: x")
-			swtSet(t, s, "a-pending", Wait{})
-			reason("")
-			swtSet(t, s, "a-pending", swtWait)
-			set(t, s, "a-pending", "")
-			reason("")
 		})
+	}
+}
+
+func TestWaitOfAnOlderMillIsClearedByStatusWriteAndRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := repoScopeSetup(t, nil)
+	swtSetOld(t, st.a, "a-pending", "waiting: x")
+	swtSetOld(t, st.b, "b-pending", "waiting: y")
+	if _, _, err := st.a.RecoverInterrupted(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := swtOld(t, st.a, "a-pending"); got != "" {
+		t.Errorf("old column after recovery = %q, want it cleared", got)
+	}
+	if got := swtOld(t, st.b, "b-pending"); got != "waiting: y" {
+		t.Errorf("old column of another repository's task = %q, want it kept", got)
+	}
+	if err := st.b.SetTaskStatus(ctx, "b-pending", TaskRunning, PhaseImplement, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := swtOld(t, st.b, "b-pending"); got != "" {
+		t.Errorf("old column after a status write = %q, want it cleared", got)
 	}
 }
 
@@ -270,6 +342,29 @@ func TestWaitMigrationIsAdditiveAndKeepsTasks(t *testing.T) {
 	swtCheckTask(t, s, "g1/t0", nil)
 	swtSet(t, s, "g1/t0", swtWait)
 	swtCheckTask(t, s, "g1/t0", &swtWait)
+}
+
+func TestWaitReasonMigrationIsAdditiveAndKeepsTasks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := t.TempDir() + "/mill.db"
+	const before = 40 // the schema version without wait_reason
+	if !migrations[before].Additive {
+		t.Errorf("migration %d is not additive", before+1)
+	}
+	old, err := openWith(ctx, path, migrations[:before])
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserveGoal(t, old, 1)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := open(t, path)
+	swtCheckTask(t, s, "g1/t0", nil)
+	if got := swtOld(t, s, "g1/t0"); got != "" {
+		t.Errorf("old column after migrating = %q, want none", got)
+	}
 }
 
 func TestWaitTextIsTheShownSentence(t *testing.T) {

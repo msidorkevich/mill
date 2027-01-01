@@ -532,24 +532,24 @@ func TestApprovalWaitingQueueRecordsReasonOnce(t *testing.T) {
 	if got := awrWaitingEvents(t, e.s, b); len(got) != 1 || got[0] != want {
 		t.Fatalf("task-approval-waiting reasons after two passes = %q, want exactly [%q]", got, want)
 	}
-	if got, err := e.s.ApprovalWaitingReason(ctx, b); err != nil || got != want {
-		t.Fatalf("ApprovalWaitingReason = %q, %v; want %q", got, err, want)
+	if got, err := e.s.ApprovalWaits(ctx, []string{b}); err != nil || got[b].Text() != want {
+		t.Fatalf("ApprovalWaits = %+v, %v; want %q", got, err, want)
 	}
 
 	// Once a is published alone, b's reason no longer names it.
 	if res := e.drain(t, a); len(res.Published) != 1 {
 		t.Fatalf("published = %+v\nlog:\n%s", res.Published, e.out)
 	}
-	if got, err := e.s.ApprovalWaitingReason(ctx, b); err != nil || !strings.HasPrefix(got, "publishes") || strings.Contains(got, a) {
-		t.Errorf("ApprovalWaitingReason after a published = %q, %v; want a derived one", got, err)
+	if got, err := e.s.ApprovalWaits(ctx, []string{b}); err != nil || got[b].Kind != store.WaitPass {
+		t.Errorf("ApprovalWaits after a published = %+v, %v; want a derived one", got, err)
 	}
 
 	res := e.drain(t)
 	if len(res.Published) != 1 || res.Published[0].TaskID != b {
 		t.Fatalf("published = %+v\nlog:\n%s", res.Published, e.out)
 	}
-	if got, err := e.s.ApprovalWaitingReason(ctx, b); err != nil || got != "" {
-		t.Errorf("ApprovalWaitingReason after b published = %q, %v; want empty", got, err)
+	if got, err := e.s.ApprovalWaits(ctx, []string{b}); err != nil || len(got) != 0 {
+		t.Errorf("ApprovalWaits after b published = %+v, %v; want none", got, err)
 	}
 }
 

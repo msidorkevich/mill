@@ -2,12 +2,15 @@ package nowrun
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/msidorkevich/mill/internal/store"
 )
 
 // operationRows lists every live claim on a task that has no queued or running command: the
-// claiming command, its pid, and its move phase as its step, or its activity without one.
+// claiming command, its pid, and its move phase as its step, or its activity without one. The
+// rows are in order of task id, so that claims of the same time always list alike.
 func operationRows(ctx context.Context, s *store.Store) ([]Row, error) {
 	commands, err := s.CommandQueue(ctx)
 	if err != nil {
@@ -24,10 +27,11 @@ func operationRows(ctx context.Context, s *store.Store) ([]Row, error) {
 		}
 	}
 	var out []Row
-	for id, c := range claims {
+	for _, id := range slices.Sorted(maps.Keys(claims)) {
 		if hasCommand[id] {
 			continue
 		}
+		c := claims[id]
 		step := c.MovePhase
 		if step == "" {
 			step = c.Activity
