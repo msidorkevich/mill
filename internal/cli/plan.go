@@ -744,7 +744,7 @@ func runPlanApprove(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill plan approve: %v\n", err)
 		return ExitError
 	}
-	_, cfg, s, err := openProject(ctx, env)
+	paths, cfg, s, err := openProject(ctx, env)
 	if err != nil {
 		return fail(err)
 	}
@@ -768,7 +768,35 @@ func runPlanApprove(ctx context.Context, env Env, args []string) int {
 	}
 	fmt.Fprintf(env.Stdout, "Approved %s: %d tasks created\n", id, len(p.Tasks))
 	printWarnings(env, p, cfg)
-	fmt.Fprintf(env.Stdout, "\nNext: `mill run %s`.\n", id)
+	return startRunAfterApprove(env, paths, id)
+}
+
+// startRunAfterApprove starts `mill run` (every goal) detached when no run holds the run lock,
+// so the approved goal id is picked up; a running scheduler picks it up from the store itself.
+func startRunAfterApprove(env Env, paths project.Paths, id string) int {
+	fail := func(what string, err error) int {
+		fmt.Fprintf(env.Stderr, "mill plan approve: %s: %v; %s is approved, run `mill run` to run it\n", what, err, id)
+		return ExitError
+	}
+	_, _, held, err := runlock.Holder(paths.RunLock)
+	if err != nil {
+		return fail("cannot tell whether mill run holds the run lock", err)
+	}
+	start := env.starter()
+	if held || start == nil {
+		fmt.Fprintf(env.Stdout, "\nNext: `mill run %s`.\n", id)
+		return ExitOK
+	}
+	logPath := filepath.Join(paths.Runs, "run-approve-"+env.now().UTC().Format("20060102-150405")+".log")
+	exe, err := os.Executable()
+	var pid int
+	if err == nil {
+		pid, err = start(exe, paths.Root, []string{"run"}, logPath, store.OpOriginCLI)
+	}
+	if err != nil {
+		return fail("starting `mill run` in the background failed", err)
+	}
+	fmt.Fprintf(env.Stdout, "\nStarted mill run in the background (pid %d); log: %s. Follow it with mill watch or mill tui.\n", pid, logPath)
 	return ExitOK
 }
 
