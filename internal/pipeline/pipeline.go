@@ -178,6 +178,9 @@ type Outcome struct {
 	// clearTask is the unlanded dependency whose landing clears a block on a starting point
 	// that fails because of it.
 	clearTask string
+	// budgetRef is the task or goal whose budget blocked the task, as it did not cover the
+	// next agent.
+	budgetRef string
 	// slept is true when the machine slept during the attempt that decided the outcome.
 	slept bool
 	// AuthExpired is true when an agent run ended because the runner's login expired; the
@@ -381,7 +384,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	}
 	var se *stoppedError
 	if errors.As(err, &se) {
-		return p.block(ctx, t.ID, store.PhasePrepare, se.stop, Outcome{RateLimited: se.rateLimited, ResetsAt: se.resetsAt, LimitRunner: se.limitRunner, Unreachable: se.unreachable}, nil)
+		return p.block(ctx, t.ID, store.PhasePrepare, se.stop, Outcome{RateLimited: se.rateLimited, ResetsAt: se.resetsAt, LimitRunner: se.limitRunner, Unreachable: se.unreachable, budgetRef: se.budgetRef}, nil)
 	}
 	if host.IsHostFailure(err) {
 		return p.block(ctx, t.ID, store.PhasePrepare, HostReason(err.Error()), Outcome{HostFailed: true}, nil)
@@ -571,6 +574,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				if st.paused {
 					return p.pauseAuth(ctx, t, &br, n, runner.RoleImplementer, false, out)
 				}
+				out.budgetRef = st.budget
 				return p.block(ctx, t.ID, store.PhaseImplement, st.stop, out, nil)
 			}
 			if st.waited {
@@ -703,6 +707,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		var se *stoppedError
 		if errors.As(err, &se) {
 			out.RateLimited, out.ResetsAt, out.LimitRunner, out.Unreachable = se.rateLimited, se.resetsAt, se.limitRunner, se.unreachable
+			out.budgetRef = se.budgetRef
 			return p.block(ctx, t.ID, store.PhaseImplement, se.stop, out, nil)
 		}
 		if host.IsHostFailure(err) {
@@ -1252,6 +1257,7 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 			br := v.br
 			out, err = p.pauseAuth(ctx, t, &br, n, runner.RoleVerifier, false, out)
 		} else {
+			out.budgetRef = st.budget
 			out, err = p.block(ctx, t.ID, store.PhaseVerify, st.stop, out, nil)
 		}
 		return out, nil, true, "", err
@@ -2481,7 +2487,7 @@ func (p *Pipeline) block(ctx context.Context, taskID, phase, reason string, out 
 		}
 		return out, nil
 	}
-	if out.slept && !out.Unreachable && out.clearGoal == "" {
+	if out.slept && !out.Unreachable && out.clearGoal == "" && out.budgetRef == "" {
 		// The attempt that decided the block ran while the machine slept: the retry costs no attempt.
 		c := store.BlockClear{Kind: store.ClearSlept, Free: true}
 		if e := p.Store.SetBlockClear(context.WithoutCancel(ctx), taskID, c); e != nil {

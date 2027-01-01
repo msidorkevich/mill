@@ -13,10 +13,6 @@ import (
 
 const taskGrantUsage = "mill task grant <goal/task>"
 
-// taskBudgetBlockMark is in the block reason of a task its task budget blocks (see the
-// pipeline's budget block reason).
-const taskBudgetBlockMark = "task budget cannot cover"
-
 // grantView is one budget grant as `mill task show` lists it.
 type grantView struct {
 	USD       float64   `json:"usd"`
@@ -102,7 +98,8 @@ func runTaskGrant(ctx context.Context, env Env, args []string) int {
 		return fail(fmt.Errorf("goal budget exhausted for %s: spent %s of %s; raise [budget.goal] in .mill/config.toml; a grant does not raise it; nothing was changed",
 			gd.Goal, fmtGrantUsage(gd.Spent, cfg.Budget.Count), fmtGrantLimits(cfg.Budget.Goal)))
 	}
-	if d.Verdict != store.BudgetBlock && !strings.Contains(t.Reason, taskBudgetBlockMark) {
+	taskBlocked := t.BlockClear != nil && t.BlockClear.Kind == store.ClearBudget && t.BlockClear.Ref == id
+	if d.Verdict != store.BudgetBlock && !taskBlocked {
 		return fail(fmt.Errorf("task %s is blocked, but not by its budget (%s): retry it with `mill task retry %s` instead; nothing was changed", id, t.Reason, id))
 	}
 	if grant.IsZero() {

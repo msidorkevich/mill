@@ -89,7 +89,10 @@ type Result struct {
 	// move failed (non-nil, possibly empty, exactly then); the branch is then at its old head
 	// and the task is untouched.
 	Conflict []string
-	UpToDate bool // the branch already contained the onto commit; nothing changed
+	// BudgetRef is the task or goal whose budget did not cover the resolver or the verifier,
+	// when that is why the move failed.
+	BudgetRef string
+	UpToDate  bool // the branch already contained the onto commit; nothing changed
 }
 
 // staleIndexLockAge is how old an index.lock in a task worktree must be before a move removes
@@ -101,6 +104,9 @@ type Failure struct {
 	Step   string   // what failed: "the resolver", "the gate", "the verifier", ...
 	Files  []string // the files of the step, when it names any
 	Detail string
+	// BudgetRef is the task or goal whose budget did not cover the step's agent, when that is
+	// why it failed.
+	BudgetRef string
 	// Rejected is set when the verifier returned verdict fail: the task is sent back instead
 	// of blocked.
 	Rejected *prompt.VerifierOutput
@@ -313,7 +319,7 @@ func resolve(ctx context.Context, o Options, t store.Task, wt string, tg Target,
 		return nil, fmt.Errorf("%s: run the resolver on the conflicts in %s: %w", t.ID, strings.Join(files, ", "), err)
 	}
 	if out.Stop != "" {
-		return &Failure{Step: "the resolver", Files: files, Detail: "it stopped: " + out.Stop}, nil
+		return &Failure{Step: "the resolver", Files: files, Detail: "it stopped: " + out.Stop, BudgetRef: out.BudgetRef}, nil
 	}
 	if out.Reason != "" {
 		return &Failure{Step: "the resolver", Files: files, Detail: out.Reason}, nil
@@ -350,12 +356,12 @@ func Check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *Fa
 	if err := setPhase(ctx, o, t.ID, store.MovePhaseVerifying); err != nil {
 		return nil, nil, err
 	}
-	v, stop, err := o.Pipeline.Verify(pipeline.WithAttemptOrigin(ctx, o.Origin), t.ID)
+	v, stop, err := o.Pipeline.VerifyHead(pipeline.WithAttemptOrigin(ctx, o.Origin), t.ID)
 	if err != nil {
 		return &Failure{Step: "the verifier", Detail: err.Error()}, nil, nil
 	}
-	if stop != "" {
-		return &Failure{Step: "the verifier", Detail: "it stopped: " + stop}, nil, nil
+	if stop.Reason != "" {
+		return &Failure{Step: "the verifier", Detail: "it stopped: " + stop.Reason, BudgetRef: stop.BudgetRef}, nil, nil
 	}
 	if v.Verdict != "pass" {
 		f := &Failure{Step: "the verifier", Detail: fmt.Sprintf("verdict %s: %s", v.Verdict, strx.OneLine(v.Summary))}
@@ -367,8 +373,9 @@ func Check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *Fa
 	return nil, flaky, nil
 }
 
-// block blocks t as a restack block because step f of the move onto tg failed. With
-// o.ReturnConflict it leaves t alone and returns f's files and the reason in res.
+// block blocks t as a restack block because step f of the move onto tg failed, recording the
+// budget that clears it when one stopped f. With o.ReturnConflict it leaves t alone and returns
+// f's files, the reason and the budget in res.
 func block(ctx context.Context, o Options, t store.Task, tg Target, f Failure, res Result) (Result, error) {
 	who := o.Claims.Who
 	if who == "" {
@@ -380,6 +387,7 @@ func block(ctx context.Context, o Options, t store.Task, tg Target, f Failure, r
 	}
 	reason := fmt.Sprintf("%s: moving onto %s (%s) failed at %s%s: %s; the branch is unchanged; run `mill keep` or `mill run --retry-blocked` to try again",
 		who, tg.Onto, strx.Short(tg.OntoSHA), f.Step, where, f.Detail)
+	res.BudgetRef = f.BudgetRef
 	if o.ReturnConflict {
 		res.Conflict, res.Reason = f.Files, reason
 		if res.Conflict == nil {
@@ -389,6 +397,11 @@ func block(ctx context.Context, o Options, t store.Task, tg Target, f Failure, r
 	}
 	if err := o.Claims.BlockRestack(ctx, t, reason); err != nil {
 		return res, err
+	}
+	if f.BudgetRef != "" {
+		if err := o.Claims.RecordBudget(ctx, t, f.BudgetRef); err != nil {
+			return res, err
+		}
 	}
 	res.Blocked, res.Reason = true, reason
 	return res, nil

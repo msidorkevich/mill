@@ -23,6 +23,7 @@ type stoppedError struct {
 	resetsAt    time.Time
 	limitRunner string
 	unreachable bool
+	budgetRef   string // the task or goal whose budget caused the stop, when a budget did
 }
 
 func (e *stoppedError) Error() string { return e.stop }
@@ -67,7 +68,7 @@ func (p *Pipeline) mergeDependency(ctx context.Context, t store.Task, wt, name s
 			return fmt.Errorf("the resolver stopped (%s): %w", out.Stop, cerr)
 		}
 		return &stoppedError{stop: out.Stop, rateLimited: out.RateLimited, resetsAt: out.ResetsAt, limitRunner: out.LimitRunner,
-			unreachable: out.Status == string(runner.StatusUnreachable)}
+			unreachable: out.Status == string(runner.StatusUnreachable), budgetRef: out.BudgetRef}
 	}
 	failed := out.Reason
 	if failed == "" {
@@ -245,7 +246,7 @@ func (p *Pipeline) prepareFollowResolver(t store.Task, br store.Branch) fanin.Re
 		}
 		if out.Stop != "" {
 			return &stoppedError{stop: out.Stop, rateLimited: out.RateLimited, resetsAt: out.ResetsAt, limitRunner: out.LimitRunner,
-				unreachable: out.Status == string(runner.StatusUnreachable)}
+				unreachable: out.Status == string(runner.StatusUnreachable), budgetRef: out.BudgetRef}
 		}
 		if out.Reason != "" {
 			return fmt.Errorf("the resolver failed: %s", out.Reason)

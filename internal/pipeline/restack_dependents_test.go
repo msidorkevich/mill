@@ -11,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/pipeline"
@@ -555,6 +556,60 @@ func TestRestackDepsResolvedChildBlockedWhenVerifierFails(t *testing.T) {
 	}
 	if want := e.id("b") + ": not restacked onto " + e.id("a") + " after it was verified again: it is blocked: "; !strings.Contains(e.out.String(), want) {
 		t.Errorf("log lacks %q:\n%s", want, e.out)
+	}
+}
+
+func TestRestackDepsBudgetBlockRecordsClearKind(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		limit  func(c *config.Config, l budget.Limits)
+		ref    func(e *restackDepsEnv) string
+		reason string
+	}{
+		{"task budget", func(c *config.Config, l budget.Limits) { c.Budget.Task = l },
+			func(e *restackDepsEnv) string { return e.id("b") }, "task budget cannot cover the verifier"},
+		{"goal budget", func(c *config.Config, l budget.Limits) { c.Budget.Goal = l },
+			func(e *restackDepsEnv) string { return e.goal }, "goal budget exhausted for "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := restackDepsCheckSetup(t, mcPass())
+			e.p.Cfg.Budget.Attempt = budget.Limits{USD: 0.5}
+			e.p.Cfg.Budget.Size = nil
+			e.p.Cfg.Budget.VerifierShare = 0.5
+			e.p.Cfg.Budget.Goal = budget.Limits{}
+			e.run(t, "a")
+			e.run(t, "b")
+			oldB := e.branch(t, "b")
+			e.sendBack(t, "a")
+			// The gate runs after the resolver and before the verifier: the budget, which
+			// covered every agent so far, covers no verifier from then on.
+			restackGate := e.p.RestackGate
+			e.p.RestackGate = func(ctx context.Context, p *pipeline.Pipeline, tk store.Task, br store.Branch, phase string) (gate.Result, error) {
+				tc.limit(&p.Cfg, budget.Limits{USD: 0.1})
+				return restackGate(ctx, p, tk, br, phase)
+			}
+			e.run(t, "a")
+
+			if n := restackDepsCheckVerifies(t, e, "b"); n != 0 {
+				t.Errorf("b verifier attempts of origin %s = %d, want 0", store.OriginResolve, n)
+			}
+			if got := e.branch(t, "b"); got.HeadSHA != oldB.HeadSHA {
+				t.Errorf("b head = %s, want back at %s", got.HeadSHA, oldB.HeadSHA)
+			}
+			tk, err := e.s.GetTask(context.Background(), e.id("b"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskVerified || !strings.Contains(tk.Reason, tc.reason) {
+				t.Errorf("b = %s (restack blocked from %q, %q), want a restack block from verified by the %s\nlog:\n%s", tk.Status, tk.RestackBlockedFrom, tk.Reason, tc.name, e.out)
+			}
+			want := store.BlockClear{Kind: store.ClearBudget, Ref: tc.ref(e)}
+			if tk.BlockClear == nil || *tk.BlockClear != want {
+				t.Errorf("b clear = %+v, want %+v\nlog:\n%s", tk.BlockClear, want, e.out)
+			}
+		})
 	}
 }
 

@@ -3315,10 +3315,13 @@ func republishBlocked(ctx context.Context, env Env, s *store.Store, cfg config.C
 	mr, err := taskmove.Move(ctx, s, cfg, paths, t, rv)
 	if err != nil {
 		keepPublishBlock(ctx, env, s, t, err)
+		// A move that a budget stopped has recorded that budget as what clears the block.
+		var be *taskmove.BlockedError
+		budgetStopped := errors.As(err, &be) && be.BudgetRef != ""
 		err = fmt.Errorf("moving %s to publish it failed: %w; run `mill task retry %s` to try again", t.ID, err, t.ID)
 		if now, gerr := s.GetTask(context.WithoutCancel(ctx), t.ID); gerr != nil {
 			return errors.Join(err, gerr)
-		} else if publishBlocked(now) {
+		} else if publishBlocked(now) && !budgetStopped {
 			if cerr := recordPublishClear(ctx, s, t.ID, "", err.Error(), ""); cerr != nil {
 				return errors.Join(err, cerr)
 			}

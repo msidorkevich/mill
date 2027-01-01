@@ -33,6 +33,8 @@ type AgentOutcome struct {
 	// LimitRunner names the runner that hit the usage limit, when RateLimited.
 	LimitRunner string       `json:"limit_runner,omitempty"`
 	Usage       budget.Usage `json:"usage"` // this run's usage
+	// BudgetRef is the task or goal whose budget caused Stop, when a budget did.
+	BudgetRef string `json:"budget_ref,omitempty"`
 }
 
 // Resolve runs the resolver agent in dir (a worktree stopped on conflicts) as the task's
@@ -63,7 +65,7 @@ func (p *Pipeline) Resolve(ctx context.Context, taskID string, in prompt.Resolve
 	}
 	st, err := p.startAttempt(ctx, t, n, runner.RoleResolver, limits, true)
 	if err != nil || st.id == 0 {
-		return AgentOutcome{Stop: st.stop}, err
+		return AgentOutcome{Stop: st.stop, BudgetRef: st.budget}, err
 	}
 	logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))
 	in.CheckCmd, in.RunsCheck = p.Cfg.CheckCmd, p.Cfg.ImplementerRunsCheck
@@ -94,13 +96,25 @@ func (p *Pipeline) Resolve(ctx context.Context, taskID string, in prompt.Resolve
 // findings as follow-ups, and leaves the task status alone. A non-empty stop means the run had to stop (budget, rate limit, interruption,
 // timeout) and verdict is empty.
 func (p *Pipeline) Verify(ctx context.Context, taskID string) (_ prompt.VerifierOutput, stop string, err error) {
+	v, st, err := p.VerifyHead(ctx, taskID)
+	return v, st.Reason, err
+}
+
+// VerifyStop is why VerifyHead had to stop; the zero value when it did not.
+type VerifyStop struct {
+	Reason    string
+	BudgetRef string // the task or goal whose budget does not cover the verifier, when that is the stop
+}
+
+// VerifyHead is Verify, whose stop also carries the budget that caused it.
+func (p *Pipeline) VerifyHead(ctx context.Context, taskID string) (_ prompt.VerifierOutput, stop VerifyStop, err error) {
 	t, err := p.Store.GetTask(ctx, taskID)
 	if err != nil {
-		return prompt.VerifierOutput{}, "", err
+		return prompt.VerifierOutput{}, VerifyStop{}, err
 	}
 	br, err := p.Store.GetBranch(ctx, t.ID)
 	if err != nil {
-		return prompt.VerifierOutput{}, "", fmt.Errorf("task %s has no branch to verify: %w", t.ID, err)
+		return prompt.VerifierOutput{}, VerifyStop{}, fmt.Errorf("task %s has no branch to verify: %w", t.ID, err)
 	}
 	startSHA := br.StartSHA
 	if startSHA == "" {
@@ -109,31 +123,31 @@ func (p *Pipeline) Verify(ctx context.Context, taskID string) (_ prompt.Verifier
 	limits := p.Cfg.AttemptBudget(t.Size)
 	head, err := gitx.RevParse(ctx, br.Worktree, "HEAD")
 	if err != nil {
-		return prompt.VerifierOutput{}, "", fmt.Errorf("read the head of %s in %s: %w", br.Name, br.Worktree, err)
+		return prompt.VerifierOutput{}, VerifyStop{}, fmt.Errorf("read the head of %s in %s: %w", br.Name, br.Worktree, err)
 	}
 	prev, err := p.Store.MaxAttemptN(ctx, t.ID)
 	if err != nil {
-		return prompt.VerifierOutput{}, "", err
+		return prompt.VerifierOutput{}, VerifyStop{}, err
 	}
 	n := prev + 1
 	impl, err := p.latestImplementerModel(ctx, t.ID)
 	if err != nil {
-		return prompt.VerifierOutput{}, "", err
+		return prompt.VerifierOutput{}, VerifyStop{}, err
 	}
 	if impl == "" {
 		// No implementer attempt recorded a model: use what the implementer would run on.
 		var why string
 		if impl, why, err = p.implementerModel(ctx, t, n); err != nil {
-			return prompt.VerifierOutput{}, "", err
+			return prompt.VerifierOutput{}, VerifyStop{}, err
 		}
 		if impl == "" {
-			return prompt.VerifierOutput{}, why, nil
+			return prompt.VerifierOutput{}, VerifyStop{Reason: why}, nil
 		}
 	}
 	verModel, verWhy := p.verifierModel(impl)
 	st, err := p.startAttempt(ctx, t, n, runner.RoleVerifier, limits, true)
 	if err != nil || st.id == 0 {
-		return prompt.VerifierOutput{}, st.stop, err
+		return prompt.VerifierOutput{}, VerifyStop{Reason: st.stop, BudgetRef: st.budget}, err
 	}
 	ran := false
 	defer func() {
@@ -145,70 +159,70 @@ func (p *Pipeline) Verify(ctx context.Context, taskID string) (_ prompt.Verifier
 
 	diff, err := gitx.Diff(ctx, br.Worktree, startSHA)
 	if err != nil {
-		return prompt.VerifierOutput{}, "", err
+		return prompt.VerifierOutput{}, VerifyStop{}, err
 	}
 	stat, err := gitx.DiffStat(ctx, br.Worktree, startSHA)
 	if err != nil {
-		return prompt.VerifierOutput{}, "", err
+		return prompt.VerifierOutput{}, VerifyStop{}, err
 	}
 	if err := writeFile(filepath.Join(logDir, "diff.patch"), diff); err != nil {
-		return prompt.VerifierOutput{}, "", err
+		return prompt.VerifierOutput{}, VerifyStop{}, err
 	}
 	var outside []string
 	if p.Cfg.OwnsPolicy != "off" {
 		files, err := gitx.ChangedFiles(ctx, br.Worktree, startSHA)
 		if err != nil {
-			return prompt.VerifierOutput{}, "", fmt.Errorf("list changed files of %s: %w", br.Name, err)
+			return prompt.VerifierOutput{}, VerifyStop{}, fmt.Errorf("list changed files of %s: %w", br.Name, err)
 		}
 		owns, err := p.effectiveOwns(ctx, t)
 		if err != nil {
-			return prompt.VerifierOutput{}, "", err
+			return prompt.VerifierOutput{}, VerifyStop{}, err
 		}
 		outside = plan.OutsideOwns(owns, files)
 	}
 	g := gate.Result{Reason: "mill runs the gate separately on this head; review the change itself"}
 	sibs, err := p.siblings(ctx, t)
 	if err != nil {
-		return prompt.VerifierOutput{}, "", err
+		return prompt.VerifierOutput{}, VerifyStop{}, err
 	}
 	// The head being verified may be newer than the recorded one.
 	br.HeadSHA = head
 	bc, err := p.baseChanges(ctx, t, br, n)
 	if err != nil {
-		return prompt.VerifierOutput{}, "", err
+		return prompt.VerifierOutput{}, VerifyStop{}, err
 	}
 	requests, err := ScopeRequests(ctx, p.Store, t.ID)
 	if err != nil {
-		return prompt.VerifierOutput{}, "", err
+		return prompt.VerifierOutput{}, VerifyStop{}, err
 	}
 	scopeFiles, err := p.Store.TaskScopeFiles(ctx, t.ID)
 	if err != nil {
-		return prompt.VerifierOutput{}, "", fmt.Errorf("read the scope files of %s for the verifier prompt: %w", t.ID, err)
+		return prompt.VerifierOutput{}, VerifyStop{}, fmt.Errorf("read the scope files of %s for the verifier prompt: %w", t.ID, err)
 	}
 	verPrompt := prompt.Verifier(prompt.VerifierInput{ScopeFiles: scopeFiles, Task: t.Spec, BaseSHA: startSHA, Diff: diff, DiffStat: stat, Gate: g, OutsideOwns: outside, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
 	ran = true
 	vr, err := p.agent(ctx, t, st.id, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, limits, p.Cfg.Runner.AttemptTimeout.Duration, br.Worktree, logDir)
 	if err != nil {
-		return prompt.VerifierOutput{}, "", err
+		return prompt.VerifierOutput{}, VerifyStop{}, err
 	}
 	if vr.stop != "" {
-		return prompt.VerifierOutput{}, vr.stop, nil
+		return prompt.VerifierOutput{}, VerifyStop{Reason: vr.stop}, nil
 	}
 	if vr.res.Status != runner.StatusOK {
-		return prompt.VerifierOutput{}, "", fmt.Errorf("the verifier could not complete its review of %s: %s; run the verification again", t.ID, vr.res.Error)
+		return prompt.VerifierOutput{}, VerifyStop{}, fmt.Errorf("the verifier could not complete its review of %s: %s; run the verification again", t.ID, vr.res.Error)
 	}
 	verdict, perr := prompt.ParseVerifier(vr.res.Output)
 	if perr != nil {
-		return prompt.VerifierOutput{}, "", fmt.Errorf("the verifier's answer for %s was unusable: %w; run the verification again", t.ID, perr)
+		return prompt.VerifierOutput{}, VerifyStop{}, fmt.Errorf("the verifier's answer for %s was unusable: %w; run the verification again", t.ID, perr)
 	}
 	if _, err := p.Store.AppendEvent(ctx, "task-verdict", "", t.ID, map[string]any{"attempt": n, "head": head, "verdict": verdict}); err != nil {
-		return verdict, "", err
+		return verdict, VerifyStop{}, err
 	}
 	if _, _, err := p.recordNonBlocking(ctx, t.ID, n, verdict.Findings); err != nil {
-		return verdict, "", err
+		return verdict, VerifyStop{}, err
 	}
 	p.logf("%s a%d verdict   %s: %s", t.ID, n, verdict.Verdict, strx.OneLineMax(verdict.Summary, 160))
-	return verdict, "", nil
+	return verdict, VerifyStop{}, nil
 }
 
 // RecordGateFailure records a failed gate's commands as the findings of a new attempt

@@ -182,7 +182,7 @@ func (v *detailView) Update(msg tea.Msg) tea.Cmd {
 
 // budgetBlocked reports whether the shown task, as last read, is blocked by its task budget.
 func (v *detailView) budgetBlocked() bool {
-	return v.data != nil && v.data.showErr == "" && budgetBlocked(v.data.show.Task.Status, v.data.show.Task.Reason)
+	return v.data != nil && v.data.showErr == "" && budgetBlocked(v.task, v.data.show.Task.Status, v.data.show.Task.BlockClear)
 }
 
 // refresh returns the command that reads the task through the CLI.

@@ -70,6 +70,9 @@ type BlockedError struct {
 	Task     string
 	Reason   string
 	SentBack bool
+	// BudgetRef is the task or goal whose budget did not cover the resolver or the verifier,
+	// when that is why: it is recorded as what clears the block.
+	BudgetRef string
 }
 
 func (e *BlockedError) Error() string { return e.Reason }
@@ -296,7 +299,7 @@ func MoveResolving(ctx context.Context, s *store.Store, cfg config.Config, paths
 				}
 			}
 		}
-		return mr, &BlockedError{Task: id, Reason: res.Reason, SentBack: res.SentBack}
+		return mr, &BlockedError{Task: id, Reason: res.Reason, SentBack: res.SentBack, BudgetRef: res.BudgetRef}
 	}
 	if res.UpToDate {
 		mr.UpToDate, mr.NewStart, mr.NewHead = true, mr.OldStart, mr.OldHead
@@ -461,11 +464,16 @@ func Restack(ctx context.Context, s *store.Store, cfg config.Config, paths proje
 		if rv == nil {
 			return mr, &ConflictError{Task: id, Onto: tg.Onto, Files: ce.Files, Step: ce.Step}
 		}
+		var budgetRef string
+		var re *pipeline.FanInResolveError
+		if errors.As(ce.Err, &re) {
+			budgetRef = re.BudgetRef
+		}
 		detail := "conflicts the resolver did not resolve"
 		if ce.Err != nil {
 			detail = ce.Err.Error()
 		}
-		return mr, blockFanIn(ctx, s, cfg, paths, rv, t, tg, restack.Failure{Step: "the resolver (" + ce.Step + ")", Files: ce.Files, Detail: detail})
+		return mr, blockFanIn(ctx, s, cfg, paths, rv, t, tg, restack.Failure{Step: "the resolver (" + ce.Step + ")", Files: ce.Files, Detail: detail, BudgetRef: budgetRef})
 	}
 	if err != nil {
 		return mr, err
@@ -568,7 +576,8 @@ func moveTask(t store.Task) store.Task {
 
 // blockFanIn blocks task t because step f of its restack onto tg failed (the branch is already
 // unchanged) and returns the *BlockedError. A task a restack had blocked stays a restack block;
-// any other is blocked plainly, as MoveResolving blocks it.
+// any other is blocked plainly, as MoveResolving blocks it. The budget that stopped f, if one
+// did, is recorded as what clears the block.
 func blockFanIn(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, rv *Resolver, t store.Task, tg fanin.Target, f restack.Failure) error {
 	who := rv.Who
 	if who == "" {
@@ -580,14 +589,18 @@ func blockFanIn(ctx context.Context, s *store.Store, cfg config.Config, paths pr
 	}
 	reason := fmt.Sprintf("%s: restacking fan-in task onto %s (%s) failed at %s%s: %s; the branch is unchanged; run `mill keep` or `mill run --retry-blocked` to try again",
 		who, tg.Onto, strx.Short(tg.BaseSHA), f.Step, where, f.Detail)
+	claims := resolveOptions(s, cfg, paths, rv).Claims
 	if claimwork.RestackBlocked(t) {
-		if err := resolveOptions(s, cfg, paths, rv).Claims.BlockRestack(ctx, t, reason); err != nil {
+		if err := claims.BlockRestack(ctx, t, reason); err != nil {
 			return err
 		}
 	} else if err := s.SetTaskStatus(ctx, t.ID, store.TaskBlocked, "", reason); err != nil {
 		return fmt.Errorf("block %s (%s): %w", t.ID, reason, err)
 	}
-	return &BlockedError{Task: t.ID, Reason: reason}
+	if err := claims.RecordBudget(ctx, t, f.BudgetRef); err != nil {
+		return err
+	}
+	return &BlockedError{Task: t.ID, Reason: reason, BudgetRef: f.BudgetRef}
 }
 
 // CheckWorktree refuses to move a branch whose worktree is not on it or has uncommitted
