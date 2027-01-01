@@ -2336,6 +2336,12 @@ The base CI watch and the combined check write these kinds (the data fields are 
   `url`, `named` and its `tests` as `{pkg, name}` objects), `run_url` and `root`.
 - `base-green` (scope `none`): the base branch's CI went from red to green. Its data: `branch`, `head_sha`
   and `root`.
+- `base-rerun` (scope `none`): a re-run of the failing CI of the base branch was requested at a head. Its data: `root`, `branch`, `head_sha`, `checks` (the failing checks, each
+  with `name`, `url`, `named` and its `tests` as `{pkg, name}` objects; `[]` when none) and `run_url` (the CI run
+  that failed).
+- `base-rerun-failed` (scope `none`): the base branch's CI failed again at a head after a re-run. Its data:
+  `root`, `branch`, `head_sha`, `tests` (the tests that failed in both runs, each as a `{pkg, name}` object;
+  `[]` when none) and `goals` (the fix goals drafted for them, by name; `[]` when none).
 - `combined-checked` (scope `none`): a combined check finished with a result. Its data: `fingerprint`, `base`,
   `branches`, `heads`, `result` (`green` or `red`), `verdict`, `culprit`, `partner`, `with`, `failed`, `probes`,
   `log_dir` and `started_at`. `heads` maps each checked task id to the head SHA of its branch in that check
@@ -2366,6 +2372,9 @@ and the uncounted attempts paragraph of the Guide's plans and goals section):
   verdict whose verifier findings are all new (none repeats a verifier finding of an earlier attempt, by the
   repeat rule in the Guide), at most `max_attempts` times per run. Its data: `attempt` (the attempt number)
   and `reason` (for example `all 2 verifier finding(s) are new; none repeats a finding of attempts 1-2`).
+- `attempt-timeout-retry` (scope `task`) says an attempt timed out and the task is retried. Its data: `attempt`
+  (the attempt number that timed out), `timeout` (the time limit that attempt ran under, as a duration such as
+  `1h0m0s`) and `retry_timeout` (the time limit of the retry, as a duration such as `1h0m0s`).
 
 Flags:
 

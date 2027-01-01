@@ -30,10 +30,13 @@ var eventKinds = []EventKind{
 	{"attempt-findings", "task", false, AttemptFindingsData{}},
 	{"attempt-run-abandoned", "task", false, AttemptRunAbandonedData{}},
 	{"attempt-signature", "task", false, AttemptSignatureData{}},
+	{"attempt-timeout-retry", "task", false, AttemptTimeoutRetryData{}},
 	{"attempt-uncounted", "task", false, AttemptUncountedData{}},
 	{"base-changed", "task", false, BaseChangedData{}},
 	{"base-green", "none", false, BaseGreenData{}},
 	{"base-red", "none", false, BaseRedData{}},
+	{"base-rerun", "none", false, BaseRerunData{}},
+	{"base-rerun-failed", "none", false, BaseRerunFailedData{}},
 	{"ci-fix-nothing", "task", false, CIFixData{}},
 	{"ci-fix-started", "task", false, CIFixData{}},
 	{"ci-flaky", "task", false, CIFlakyData{}},
@@ -147,6 +150,15 @@ type AttemptSignatureData struct {
 	Files   []string `json:"files"`
 }
 
+// AttemptTimeoutRetryData is written when an attempt timed out and the task is retried: Attempt
+// is the attempt that timed out, Timeout the limit it ran under and RetryTimeout the limit of the
+// retry. Both are durations such as "1h0m0s".
+type AttemptTimeoutRetryData struct {
+	Attempt      int    `json:"attempt"`
+	Timeout      string `json:"timeout"`
+	RetryTimeout string `json:"retry_timeout"`
+}
+
 // AttemptUncountedData is written when an attempt does not count against the task's attempt
 // budget: Reason says why.
 type AttemptUncountedData struct {
@@ -177,6 +189,28 @@ type BaseGreenData struct {
 	Branch  string `json:"branch"`
 	HeadSHA string `json:"head_sha"`
 	Root    string `json:"root"`
+}
+
+// BaseRerunData is written when a re-run of the failing CI of the base branch is requested at
+// HeadSHA. Checks are the failing checks with their URLs when the re-run was requested, and
+// RunURL the CI run that failed.
+type BaseRerunData struct {
+	Root    string        `json:"root"`
+	Branch  string        `json:"branch"`
+	HeadSHA string        `json:"head_sha"`
+	Checks  []BaseCICheck `json:"checks"`
+	RunURL  string        `json:"run_url"`
+}
+
+// BaseRerunFailedData is written when the base branch's CI failed again at HeadSHA after a
+// re-run: Tests are the tests that failed in both runs ([] when none) and Goals the fix goals
+// drafted for them ([] when none).
+type BaseRerunFailedData struct {
+	Root    string       `json:"root"`
+	Branch  string       `json:"branch"`
+	HeadSHA string       `json:"head_sha"`
+	Tests   []BaseCITest `json:"tests"`
+	Goals   []string     `json:"goals"`
 }
 
 // CIFixData is the data of ci-fix-started and ci-fix-nothing.
