@@ -1069,8 +1069,12 @@ func checkLandedDeps(ctx context.Context, s *store.Store, cfg config.Config, roo
 //
 // When a gate with the same commands already passed on the worktree's HEAD tree, it is
 // reused: no command runs, the task-gate event is marked reused and "gate reused (tree <sha>)"
-// is printed. A pass is recorded for reuse; a failure never is. A gate that runs takes a gate
-// slot (max_parallel_gates) first and frees it on every path.
+// is printed. A pass is recorded for reuse; a failure never is.
+//
+// Under a run whose executor runs gate commands (pipeline.WithGateEnd) the gate is a queued
+// gate command, or the one of the same key already queued or running, whose result it waits
+// for (queuedGate). Otherwise it runs at once: it takes a gate slot (max_parallel_gates) first
+// and frees it on every path.
 //
 // A gate that passes only because its failures passed on a re-run is a *FlakyGateError, for
 // which the caller holds the task. In phase PhaseRebase it passes.
@@ -1087,6 +1091,9 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 	}
 	if err := gateActivity(o, "waiting for gate"); err != nil {
 		return gate.Result{}, err
+	}
+	if runsQueuedGates(ctx) {
+		return queuedGate(ctx, o, t, br, phase, tree)
 	}
 	max := o.MaxParallelGates
 	if max < 1 {
@@ -1153,23 +1160,9 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		triage = &gate.Triage{
 			Rerun:  true,
 			Narrow: o.Cfg.Rerun,
-			OnFlaky: func(flaky []string, flakyTests map[string][]string, runs []gate.FlakyRun) error {
-				data := map[string]any{"phase": phase, "commands": flaky}
-				if len(runs) > 0 {
-					data["runs"] = gate.FlakyEventRuns(runs)
-				}
-				if len(flakyTests) > 0 {
-					data["tests"] = flakyTests
-				}
-				seq, err := o.Store.AppendEvent(context.WithoutCancel(ctx), "gate-flaky", "", t.ID, data)
-				if err != nil {
-					return err
-				}
-				if o.Out != nil {
-					fmt.Fprintf(o.Out, "%s %s gate flaky (passed on a re-run): %s\n", t.ID, phase, strings.Join(flaky, "; "))
-				}
-				fix = proposeFix(ctx, o, t, br, phase, seq, runs)
-				return nil
+			OnFlaky: func(flaky []string, flakyTests map[string][]string, runs []gate.FlakyRun) (err error) {
+				fix, err = recordFlaky(ctx, o, t, br, phase, flaky, flakyTests, runs)
+				return err
 			},
 		}
 	}
@@ -1234,24 +1227,7 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 	if err == nil && out.Triage != nil {
 		// A pass on the re-run was never recorded for reuse.
 		if tr := out.Triage; tr.Gate.Passed && len(tr.Flaky) > 0 && phase != PhaseRebase {
-			if ctx.Err() != nil {
-				return gate.Result{}, fmt.Errorf("gate re-run interrupted: %w", ctx.Err())
-			}
-			fe := &FlakyGateError{TaskID: t.ID, Phase: phase, Head: br.HeadSHA, Commands: tr.Flaky,
-				Tests: tr.FlakyTests, Goals: fix.Goals, Reason: fix.BlockReason(tr.FlakyRuns)}
-			if fix.AllLanded() {
-				fe.Landed = fix.Landed
-				next := "retry this task"
-				moves, err := nextPassMoves(ctx, o, t, fix.Landed)
-				if err != nil {
-					return gate.Result{}, fmt.Errorf("find whether the next sync moves %s onto the fix of its flaky test: %w", t.ID, err)
-				}
-				if moves {
-					next = "the next sync moves this task onto it"
-				}
-				fe.Reason = fix.LandedReason(tr.FlakyRuns, o.Cfg.BaseBranch, next)
-			}
-			return gate.Result{}, fe
+			return gate.Result{}, flakyGate(ctx, o, t, br, phase, tr.Flaky, tr.FlakyTests, tr.FlakyRuns, fix)
 		}
 		return heldForFixGoal(ctx, o, t, br, phase, out.Triage.Gate)
 	}
@@ -1259,6 +1235,49 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		return out.Result, err
 	}
 	return heldForFixGoal(ctx, o, t, br, phase, out.Result)
+}
+
+// recordFlaky records the gate-flaky event of the flaky commands of a gate of phase, prints it
+// and returns what fixes their flaky tests (proposeFix).
+func recordFlaky(ctx context.Context, o Options, t store.Task, br store.Branch, phase string, flaky []string, tests map[string][]string, runs []gate.FlakyRun) (flakyfix.Proposal, error) {
+	data := map[string]any{"phase": phase, "commands": flaky}
+	if len(runs) > 0 {
+		data["runs"] = gate.FlakyEventRuns(runs)
+	}
+	if len(tests) > 0 {
+		data["tests"] = tests
+	}
+	seq, err := o.Store.AppendEvent(context.WithoutCancel(ctx), "gate-flaky", "", t.ID, data)
+	if err != nil {
+		return flakyfix.Proposal{}, err
+	}
+	if o.Out != nil {
+		fmt.Fprintf(o.Out, "%s %s gate flaky (passed on a re-run): %s\n", t.ID, phase, strings.Join(flaky, "; "))
+	}
+	return proposeFix(ctx, o, t, br, phase, seq, runs), nil
+}
+
+// flakyGate is the *FlakyGateError of a gate of phase whose flaky commands passed on a re-run,
+// with fix what fixes them; another error when it cannot be made.
+func flakyGate(ctx context.Context, o Options, t store.Task, br store.Branch, phase string, flaky []string, tests map[string][]string, runs []gate.FlakyRun, fix flakyfix.Proposal) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("gate re-run interrupted: %w", ctx.Err())
+	}
+	fe := &FlakyGateError{TaskID: t.ID, Phase: phase, Head: br.HeadSHA, Commands: flaky,
+		Tests: tests, Goals: fix.Goals, Reason: fix.BlockReason(runs)}
+	if fix.AllLanded() {
+		fe.Landed = fix.Landed
+		next := "retry this task"
+		moves, err := nextPassMoves(ctx, o, t, fix.Landed)
+		if err != nil {
+			return fmt.Errorf("find whether the next sync moves %s onto the fix of its flaky test: %w", t.ID, err)
+		}
+		if moves {
+			next = "the next sync moves this task onto it"
+		}
+		fe.Reason = fix.LandedReason(runs, o.Cfg.BaseBranch, next)
+	}
+	return fe
 }
 
 // heldForFixGoal returns g, a gate result of phase, unchanged unless it is a failed sync or

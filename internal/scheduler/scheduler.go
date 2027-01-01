@@ -639,6 +639,17 @@ type ResultRunner interface {
 	RunResult(ctx context.Context, w store.Command) (outcome, resultRef string, err error)
 }
 
+// onLoop is ctx for what the run does on its own loop (Options.Reprepare, BaseCheck,
+// BringUpToDate, OnReachable). When the loop is what starts the queued gate commands (kw runs
+// them), the gate end is taken out of it: a gate there runs at once, as waiting for a queued
+// one would hold the loop that has to start it.
+func onLoop(ctx context.Context, kw Commands) context.Context {
+	if !runsGates(kw) {
+		return ctx
+	}
+	return pipeline.WithGateEnd(ctx, nil)
+}
+
 // ErrCommandSkipped is returned (wrapped) by a Commands run that skipped its command: the run
 // recorded the skip itself (store.SkipCommand), and the scheduler only releases the
 // command's slots and records its end event.
@@ -823,6 +834,13 @@ func (st *runState) ownGate(w store.Command) bool {
 	}
 	_, ok := st.running[w.TaskID]
 	return ok
+}
+
+// headGate reports whether w is a gate command of priority above 0: the gate of a head that is
+// done (a re-gate, a publish gate, a combined probe). A task or keeper item in flight may be
+// waiting for it, whatever task it is of, so it starts with a gate slot alone.
+func headGate(w store.Command) bool {
+	return w.Kind == store.CommandGate && w.Priority > 0
 }
 
 // gateWaitingRunning is the number of running tasks in st.gateWaiting.
@@ -1025,7 +1043,7 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions) (RunResult, error) {
 		o.PollInterval = DefaultPollInterval
 	}
 	// Store writes must land even after ctx is cancelled.
-	bg := context.WithoutCancel(ctx)
+	bg := onLoop(context.WithoutCancel(ctx), o.Commands)
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.Command{}, keeperNotes: map[int64]string{}, gateSlots: map[int64]func() error{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, reopened: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, ancestorHolds: map[string]string{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
@@ -2255,9 +2273,9 @@ func (s *Scheduler) requeue(bg context.Context, w store.Command) error {
 	return nil
 }
 
-// fits reports whether claimed command w has room in flight under max.
+// fits reports whether claimed command w has room in flight under max, or needs none.
 func (st *runState) fits(w store.Command, max int) bool {
-	return st.inFlight() < max || st.ownGate(w)
+	return st.inFlight() < max || st.ownGate(w) || headGate(w)
 }
 
 // takeRoom takes what claimed command w needs to start now: room in flight and the slot of
@@ -2290,7 +2308,7 @@ func (s *Scheduler) takeRoom(bg context.Context, st *runState, w store.Command) 
 // with room, for a filtered claim: ci-fix with an agent slot, gate with a gate slot (taken only
 // while a gate command is queued, for the holder priority of the queued gate commands' tasks)
 // and retry-held always; all of them only with room in flight, except that a
-// gate command of a task the run has in flight needs none.
+// gate command of a task the run has in flight, or of a head that is done (headGate), needs none.
 func (s *Scheduler) roomByClass(bg context.Context, st *runState, r *commandRoom) ([]string, error) {
 	var kinds []string
 	room := st.inFlight() < s.maxInFlight()
@@ -2311,7 +2329,7 @@ func (s *Scheduler) roomByClass(bg context.Context, st *runState, r *commandRoom
 		if w.State != store.CommandQueued || w.Kind != store.CommandGate {
 			continue
 		}
-		if !room && !st.ownGate(w) {
+		if !room && !st.ownGate(w) && !headGate(w) {
 			continue
 		}
 		p, err := s.gatePriority(bg, w.TaskID)

@@ -47,7 +47,8 @@ type Input struct {
 	LogDir       string   `json:"log_dir,omitempty"` // where the command logs go
 	// Triage, when set, triages a failure of the commands inside this gate command, so its
 	// re-runs and its run on the starting point hold the command's gate slot (see gate.Triage):
-	// it replaces the one re-run of failing commands, and the result file holds what it found.
+	// the command's result is then the triaged gate. Without it the failing commands are
+	// re-run and triaged too (see RunQueued), but never run on a starting point.
 	Triage *TriageInput `json:"triage,omitempty"`
 	// NarrowFirst is how many of the last Cmds (a task's checks) run first (see
 	// gate.Options.NarrowFirst).
@@ -58,6 +59,9 @@ type Input struct {
 	// NoLoadWait starts the commands without waiting for the load to drop: the task that
 	// queued the gate already waited for it.
 	NoLoadWait bool `json:"no_load_wait,omitempty"`
+	// Awaited says that the caller that queued the gate waits for it and acts on its result
+	// (publish.GateAtHead), as a task's attempt does (see AwaitedByAttempt).
+	Awaited bool `json:"awaited,omitempty"`
 	// Root is the repository Queue resolves Commit's tree in. It is not stored: RunQueued
 	// works in Deps.Paths.Root.
 	Root string `json:"-"`
@@ -110,14 +114,14 @@ func Queue(ctx context.Context, s *store.Store, spec Input, priority int, reason
 }
 
 // AwaitedByAttempt reports whether c is the gate command of a task's attempt: one a pipeline
-// queued with its triage (Input.Triage) and waits for itself, acting on its result. A gate
-// command whose input cannot be read counts as not awaited by an attempt.
+// queued with its triage (Input.Triage) and waits for itself, acting on its result. So is the
+// gate of a head that the one who queued it waits for (Input.Awaited). A gate command whose input cannot be read counts as not awaited by an attempt.
 func AwaitedByAttempt(c store.Command) bool {
 	var in Input
 	if c.Kind != store.CommandGate || json.Unmarshal(c.Input, &in) != nil {
 		return false
 	}
-	return in.Triage != nil
+	return in.Triage != nil || in.Awaited
 }
 
 // Deps is what RunQueued needs.
@@ -172,8 +176,11 @@ type Outcome struct {
 
 // RunQueued runs the claimed gate command cmd: it skips a task gate whose commit is no longer
 // the task's head, reuses a recorded pass of the same tree and fingerprint, or runs the
-// commands (with one re-run of failing ones) and records the result. It takes no gate slot:
-// the caller holds it. The command is ended on every path but an error or an interruption,
+// commands (with a re-run of failing ones) and records the result. It takes no gate slot:
+// the caller holds it. Without Input.Triage the command passes when its failing commands all
+// pass on one re-run (rerunResult), and the result file also holds the triage of its re-runs
+// (ResultTriaged), for a caller that treats a flaky gate differently, whoever queued the
+// command. The command is ended on every path but an error or an interruption,
 // where it stays running for its holder to requeue.
 func RunQueued(ctx context.Context, d Deps, cmd store.Command) (Outcome, error) {
 	if cmd.Kind != store.CommandGate {
@@ -209,16 +216,22 @@ func RunQueued(ctx context.Context, d Deps, cmd store.Command) (Outcome, error) 
 	}
 
 	ref := filepath.Join(d.Paths.Runs, "gates", fmt.Sprintf("%d.json", cmd.ID))
-	h := Hooks{Prefix: fmt.Sprintf("gate %d", cmd.ID), LogID: cmd.ID, Rerun: true}
+	h := Hooks{Prefix: fmt.Sprintf("gate %d", cmd.ID), LogID: cmd.ID}
 	var left triageLeftovers
+	h.Leftovers = &left
 	if in.Triage != nil {
-		h.Triage, h.Leftovers = triage(d, in, cmd.ID), &left
+		h.Triage = triage(d, in, cmd.ID)
+	} else {
+		h.Triage = &gate.Triage{Rerun: true, Narrow: d.Config().Rerun}
 	}
 	out, err := RunSpec(ctx, d, in, h)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("run gate command %d: %w", cmd.ID, err)
 	}
 	g := out.Result
+	if in.Triage == nil && !out.Reused {
+		g = rerunResult(out)
+	}
 	if err := writeResult(ref, g, out.Ran, out.Triage, left); err != nil {
 		return Outcome{}, fmt.Errorf("run gate command %d: %w", cmd.ID, err)
 	}
@@ -236,6 +249,31 @@ func RunQueued(ctx context.Context, d Deps, cmd store.Command) (Outcome, error) 
 	}
 	d.logf("gate %d: %s", cmd.ID, reason)
 	return Outcome{Status: status, Reason: reason, Result: g, Reused: out.Reused, ResultRef: ref}, nil
+}
+
+// rerunResult is the result of a gate command without Input.Triage: the first run of its
+// commands, passed when every failing one passed on its one re-run, with Reason naming them. A
+// third run, which only tells flaky tests from real failures, does not make it pass. A gate
+// that could not run is a failure with Reason saying why.
+func rerunResult(out SpecOutcome) gate.Result {
+	g := out.Ran
+	if err := integrate.CannotRun(g); err != nil {
+		g.Passed = false
+		g.Reason = "the gate could not run: " + err.Error()
+		return g
+	}
+	if g.Passed || out.Triage == nil || !out.Triage.Gate.Passed || len(out.Triage.ThirdRun) > 0 {
+		return g
+	}
+	var failed []string
+	for _, c := range g.Commands {
+		if !c.Passed() {
+			failed = append(failed, c.Cmd)
+		}
+	}
+	g.Passed = true
+	g.Reason = passedOnRerun(failed)
+	return g
 }
 
 // run runs in's commands in in.Dir or in a throwaway worktree at in.Commit, which it removes.
@@ -458,6 +496,7 @@ type triageFile struct {
 	FlakyTests      map[string][]string         `json:"flaky_tests,omitempty"`
 	FlakyRuns       []gate.FlakyRun             `json:"flaky_runs,omitempty"`
 	Load            []string                    `json:"load,omitempty"`
+	ThirdRun        []string                    `json:"third_run,omitempty"`
 	Failed          []int                       `json:"failed,omitempty"`
 	Unstarted       []int                       `json:"unstarted,omitempty"`
 	RealTests       map[int][]string            `json:"real_tests,omitempty"`
@@ -479,10 +518,12 @@ func (f resultFile) result() gate.Result {
 	return g
 }
 
-// Triaged is what the triage of a gate command (Input.Triage) found.
+// Triaged is what the triage of a gate command found.
 type Triaged struct {
-	Ran     gate.Result        // the gate's first run, before its re-runs
-	Outcome gate.TriageOutcome // what triage found; Outcome.Gate is the command's result
+	Ran gate.Result // the gate's first run, before its re-runs
+	// Outcome is what triage found. Outcome.Gate is the command's result with Input.Triage;
+	// without it the command's result is that of rerunResult.
+	Outcome gate.TriageOutcome
 	// Leftovers are the triage runs that left processes behind, in order.
 	Leftovers []TriageRun
 }
@@ -493,7 +534,7 @@ func (f *triageFile) triaged() *Triaged {
 		return nil
 	}
 	to := gate.TriageOutcome{
-		Gate: f.Gate.result(), Flaky: f.Flaky, FlakyTests: f.FlakyTests, FlakyRuns: f.FlakyRuns, Load: f.Load,
+		Gate: f.Gate.result(), Flaky: f.Flaky, FlakyTests: f.FlakyTests, FlakyRuns: f.FlakyRuns, Load: f.Load, ThirdRun: f.ThirdRun,
 		Failed: f.Failed, Unstarted: f.Unstarted, RealTests: f.RealTests, Base: f.Base.result(),
 		TestComparisons: f.TestComparisons, EnvMissing: f.EnvMissing,
 	}
@@ -509,7 +550,7 @@ func writeResult(path string, g, ran gate.Result, to *gate.TriageOutcome, left [
 	if to != nil {
 		f.Triage = &triageFile{
 			Ran: newResultFile(ran), Gate: newResultFile(to.Gate), Flaky: to.Flaky, FlakyTests: to.FlakyTests,
-			FlakyRuns: to.FlakyRuns, Load: to.Load, Failed: to.Failed, Unstarted: to.Unstarted, RealTests: to.RealTests,
+			FlakyRuns: to.FlakyRuns, Load: to.Load, ThirdRun: to.ThirdRun, Failed: to.Failed, Unstarted: to.Unstarted, RealTests: to.RealTests,
 			Base: newResultFile(to.Base), TestComparisons: to.TestComparisons, EnvMissing: to.EnvMissing,
 			Leftovers: left,
 		}
@@ -551,7 +592,8 @@ func Result(ctx context.Context, s *store.Store, id int64) (gate.Result, string,
 	return g, state, reason, err
 }
 
-// ResultTriaged is Result with what the command's triage found; nil when it did not triage.
+// ResultTriaged is Result with what the command's triage found; nil when it did not triage, as no
+// command failed.
 func ResultTriaged(ctx context.Context, s *store.Store, id int64) (gate.Result, *Triaged, string, string, error) {
 	c, err := s.CommandByID(ctx, id)
 	if err != nil {
@@ -612,5 +654,7 @@ func Await(ctx context.Context, s *store.Store, id int64, poll time.Duration, en
 	}
 }
 
-// joinCmds lists commands for a reason text.
-func joinCmds(cmds []string) string { return strings.Join(cmds, ", ") }
+// passedOnRerun is the reason of a gate whose failing commands cmds passed on their re-run.
+func passedOnRerun(cmds []string) string {
+	return "the failing commands passed on a re-run: " + strings.Join(cmds, ", ")
+}

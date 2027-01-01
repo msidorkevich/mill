@@ -906,13 +906,21 @@ func (r *runKeeperStep) checkPass(ctx context.Context) {
 	r.recordPass(ctx, did)
 }
 
+// withRunGates is ctx for work the run does beside its scheduler's loop: the gates under it are
+// queued gate commands, which the run's scheduler or its gate worker (drainGates) runs. The
+// gate end never closes: ctx ends the waits for them.
+func withRunGates(ctx context.Context) context.Context {
+	return pipeline.WithGateEnd(ctx, make(chan struct{}))
+}
+
 // retryHolds retries the blocked tasks of the repository whose clear condition holds
 // (clearBlocks), whatever the run's scope. It waits for a retry the merge timer has
-// running, so the run can end without cancelling it.
+// running, so the run can end without cancelling it. The gate of a retried task is a queued
+// gate command, which a keeper pass that finds the task at its new head joins.
 func (r *runKeeperStep) retryHolds(ctx context.Context) error {
 	r.holds.Lock()
 	defer r.holds.Unlock()
-	return clearBlocks(ctx, r.env, r.s, r.cfg, r.paths, r.name(), r.env.Stdout)
+	return clearBlocks(withRunGates(ctx), r.env, r.s, r.cfg, r.paths, r.name(), r.env.Stdout)
 }
 
 // passSince makes sure a pass ended since the step had done seen passes: it waits for the merge
@@ -940,6 +948,9 @@ func (r *runKeeperStep) passSince(ctx context.Context, seen int64, goals []strin
 // pass runs one keeper pass over the goals with unlanded work and those of also. A failure
 // prints one line and leaves the next pass to try again. The caller holds r.mu.
 func (r *runKeeperStep) pass(ctx context.Context, also []string) {
+	// The pass queues its work (QueueWork), and its own gates, such as the publish gate of an
+	// approved task, are queued too.
+	ctx = withRunGates(ctx)
 	cfg := r.env.liveConfig()
 	r.p.MaxParallelGates = cfg.MaxParallelGates
 	r.last = map[string]watchGoalPass{}
@@ -2956,7 +2967,12 @@ func (r *runPublisher) drainOnReachable(goal string, goals []string) func(contex
 		return nil
 	}
 	return func(ctx context.Context) error {
-		r.mu.Lock()
+		// The scheduler's loop calls this: a drain that holds mu may be waiting for a gate command
+		// only that loop can start, so the loop never waits for the drain.
+		if !r.mu.TryLock() {
+			r.worker.Logf("origin is reachable again while a task is being published; the next keeper pass (or `mill sync`) publishes the other approved tasks")
+			return nil
+		}
 		defer r.mu.Unlock()
 		w := r.worker
 		scope := goals

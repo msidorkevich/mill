@@ -96,7 +96,7 @@ func (s *Scheduler) probeReach(ctx, bg context.Context, st *runState) error {
 		return err
 	}
 	if st.o.OnReachable != nil {
-		if err := st.o.OnReachable(ctx); err != nil {
+		if err := st.o.OnReachable(onLoop(ctx, st.o.Commands)); err != nil {
 			return fmt.Errorf("resume after the API and origin became reachable: %w", err)
 		}
 	}

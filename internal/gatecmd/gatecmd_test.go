@@ -553,6 +553,30 @@ func TestTriagedGateRerunsAndRunsOnTheStartingPointInsideTheCommand(t *testing.T
 	}
 }
 
+func TestGateFailingOnDifferentTestsFailsAndItsResultNamesThemFlaky(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := setup(t)
+	counter := testenv.Quote(e.counter)
+	cmd := "echo ran >> " + counter + "; n=$(wc -l < " + counter + "); [ $n -gt 2 ] || " +
+		`{ printf -- '--- FAIL: Test%s (0.00s)\nFAIL\texample.com/a\t0.01s\n' $n; exit 1; }`
+	c := e.queueAndClaim(t, e.input(t, cmd))
+	out, err := RunQueued(ctx, e.d, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := e.runs(t); out.Status != store.CommandFailed || n != 3 {
+		t.Fatalf("outcome = %+v after %d runs; want failed after three", out, n)
+	}
+	g, tg, _, _, err := ResultTriaged(ctx, e.s, c.ID)
+	if err != nil || g.Passed || tg == nil {
+		t.Fatalf("result = %+v, triage %+v, %v; want a failed gate with its triage", g, tg, err)
+	}
+	if got := strings.Join(tg.Outcome.FlakyTests[cmd], ","); !tg.Outcome.Gate.Passed || got != "Test1,Test2" {
+		t.Errorf("triage = %+v; want a pass with Test1 and Test2 flaky", tg.Outcome)
+	}
+}
+
 func TestTriagedGateRecordsAFlakyCommandWithoutRunningTheStartingPoint(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -745,7 +769,7 @@ func TestGateWithNoLoadWaitRunsUnderLoad(t *testing.T) {
 	}
 }
 
-func TestAwaitedByAttemptIsTrueOnlyForATriagedTaskGate(t *testing.T) {
+func TestAwaitedByAttemptIsTrueOnlyForAGateItsQueuerWaitsFor(t *testing.T) {
 	t.Parallel()
 	enc := func(in Input) json.RawMessage {
 		b, err := json.Marshal(in)
@@ -755,6 +779,7 @@ func TestAwaitedByAttemptIsTrueOnlyForATriagedTaskGate(t *testing.T) {
 		return b
 	}
 	attempt := enc(Input{Commit: "c", TaskID: "g1/a", Fingerprint: "f", Triage: &TriageInput{Base: "b"}})
+	head := enc(Input{Commit: "c", TaskID: "g1/a", Fingerprint: "f", Awaited: true})
 	regate := enc(Input{Commit: "c", TaskID: "g1/a", Fingerprint: "f"})
 	for _, tc := range []struct {
 		name string
@@ -762,6 +787,7 @@ func TestAwaitedByAttemptIsTrueOnlyForATriagedTaskGate(t *testing.T) {
 		want bool
 	}{
 		{"attempt gate", store.Command{Kind: store.CommandGate, TaskID: "g1/a", Input: attempt}, true},
+		{"awaited head gate", store.Command{Kind: store.CommandGate, TaskID: "g1/a", Input: head}, true},
 		{"keeper re-gate", store.Command{Kind: store.CommandGate, TaskID: "g1/a", Input: regate}, false},
 		{"unreadable input", store.Command{Kind: store.CommandGate, TaskID: "g1/a", Input: json.RawMessage("{")}, false},
 		{"not a gate", store.Command{Kind: store.CommandCIFix, TaskID: "g1/a", Input: attempt}, false},
