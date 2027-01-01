@@ -4,14 +4,12 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/config"
-	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
@@ -34,19 +32,7 @@ func mctcSetup(t *testing.T, taskChecks bool) *mergeCheckEnv {
 		t.Skip("git not installed")
 	}
 	ctx := context.Background()
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gitx.Run(ctx, root, "init", "-q", "-b", "main"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".mill/runs/\n.mill/mill.db*\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gitx.CommitAll(ctx, root, "initial"); err != nil {
-		t.Fatal(err)
-	}
+	root := pipeline.PipelineTmplIgnore.Copy(t)
 	paths := project.PathsAt(root)
 	if err := os.MkdirAll(paths.Runs, 0o755); err != nil {
 		t.Fatal(err)
