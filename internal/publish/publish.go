@@ -164,6 +164,8 @@ type RefusedError struct {
 	// BaseConflict is set when the task's branch conflicts with the base branch: which branch
 	// conflicts with what, and in which files (see BaseConflict).
 	BaseConflict string
+	// Wait is set for the dependency rule: what the task waits on until it can publish.
+	Wait store.Wait
 }
 
 func (e *RefusedError) Error() string { return fmt.Sprintf("refused (%s): %s", e.Rule, e.Msg) }
@@ -232,6 +234,17 @@ const (
 
 func refuse(rule, format string, a ...any) error {
 	return &RefusedError{Rule: rule, Msg: fmt.Sprintf(format, a...)}
+}
+
+// parentWait is the wait for step (one of the store.WaitFor* steps) of the dependencies parents.
+func parentWait(step string, parents ...string) store.Wait {
+	return store.Wait{Kind: store.WaitParent, For: step, Tasks: parents}
+}
+
+// moveWait is the wait of a task that only the next sync moves on, onto the branch base. It
+// names no task: no publish or landing of a dependency ends it.
+func moveWait(base string) store.Wait {
+	return store.Wait{Kind: store.WaitParent, For: store.WaitForRestack, Base: base}
 }
 
 // MethodEmpty is the task-landed method of a task landed by Publish because its squashed tree
@@ -537,7 +550,9 @@ func emptyWaits(ctx context.Context, s *store.Store, id string, st stack) error 
 			return err
 		}
 		if dt.Status != store.TaskLanded {
-			return &RefusedError{Rule: ruleParent, Parent: d, Msg: fmt.Sprintf("%s has no net change against %s; it lands when %s lands", id, st.onto, d)}
+			w := parentWait(store.WaitForLand, d)
+			w.Detail = store.WaitDetailNoNetChange
+			return &RefusedError{Rule: ruleParent, Parent: d, Wait: w, Msg: fmt.Sprintf("%s has no net change against %s; it lands when %s lands", id, st.onto, d)}
 		}
 	}
 	return nil
@@ -832,7 +847,7 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 			return stack{}, fmt.Errorf("goal %s plan has no task %s", goalID, local)
 		}
 		parent = store.TaskID(goalID, deepest)
-		var notLanded []string
+		var notLanded, waitsFor []string // the same dependencies, with their status and plain
 		found := false
 		for _, d := range deps {
 			if d == parent {
@@ -845,14 +860,16 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 			}
 			if dt.Status != store.TaskLanded {
 				notLanded = append(notLanded, fmt.Sprintf("%s is %s", d, dt.Status))
+				waitsFor = append(waitsFor, d)
 			}
 		}
 		if !found {
 			return stack{}, fmt.Errorf("plan parent %s of %s is not among its stored dependencies", parent, t.ID)
 		}
 		if len(notLanded) > 0 {
-			return stack{}, refuse(ruleParent, "fan-in task %s is stacked on %s; every other dependency must have landed first, but %s",
-				t.ID, parent, strings.Join(notLanded, ", "))
+			return stack{}, &RefusedError{Rule: ruleParent, Wait: parentWait(store.WaitForLand, waitsFor...), Msg: fmt.Sprintf(
+				"fan-in task %s is stacked on %s; every other dependency must have landed first, but %s",
+				t.ID, parent, strings.Join(notLanded, ", "))}
 		}
 	}
 	pt, err := s.GetTask(ctx, parent)
@@ -890,7 +907,7 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 			return stack{}, fmt.Errorf("parent %s: read the tree of its published commit %s: %w", parent, strx.Short(pb.PublishedSHA), err)
 		}
 		if headTree != pubTree {
-			return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Msg: fmt.Sprintf(
+			return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Wait: parentWait(store.WaitForPublishChanges, parent), Msg: fmt.Sprintf(
 				"task %s is stacked on %s, which has changes at %s that are not published (published %s); publish the parent first with `mill review approve %s`",
 				t.ID, parent, strx.Short(pb.HeadSHA), strx.Short(pb.PublishedSHA), parent)}
 		}
@@ -901,7 +918,7 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 			return stack{}, fmt.Errorf("check that %s holds the head of its parent %s: %w", t.ID, parent, err)
 		}
 		if !in {
-			return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Restack: true, Msg: fmt.Sprintf(
+			return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Restack: true, Wait: parentWait(store.WaitForRestack, parent), Msg: fmt.Sprintf(
 				"task %s is stacked on %s, but its branch %s does not hold the parent's head %s (the parent moved since); run `mill sync` or `mill keep` so it is restacked",
 				t.ID, parent, br.Name, strx.Short(pb.HeadSHA))}
 		}
@@ -916,7 +933,7 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 		if br.Base != cfg.BaseBranch {
 			// Still based on the parent's branch, whose commits the base branch may not
 			// contain (after a squash merge); sync moves it onto the base branch first.
-			return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Msg: fmt.Sprintf(
+			return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Wait: moveWait(cfg.BaseBranch), Msg: fmt.Sprintf(
 				"task %s is stacked on %s, which has landed, but its branch is still based on %s; run `mill sync` to move it onto %s first",
 				t.ID, parent, br.Base, cfg.BaseBranch)}
 		}
@@ -925,7 +942,7 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 		}
 		return stack{parentSHA: br.BaseSHA, onto: cfg.BaseBranch, desc: fmt.Sprintf("on %s @%s", cfg.BaseBranch, strx.Short(br.BaseSHA))}, nil
 	}
-	return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Msg: fmt.Sprintf(
+	return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Wait: parentWait(store.WaitForPublish, parent), Msg: fmt.Sprintf(
 		"task %s is stacked on %s, which is %s; publish it first with `mill review approve %s`", t.ID, parent, pt.Status, parent)}
 }
 
@@ -976,7 +993,7 @@ func emptyParentStack(ctx context.Context, s *store.Store, cfg config.Config, ro
 		return stack{}, false, fmt.Errorf("check that %s holds the head of its parent %s: %w", t.ID, pt.ID, err)
 	}
 	if !in {
-		return stack{}, false, &RefusedError{Rule: ruleParent, Parent: pt.ID, Restack: true, Msg: fmt.Sprintf(
+		return stack{}, false, &RefusedError{Rule: ruleParent, Parent: pt.ID, Restack: true, Wait: parentWait(store.WaitForRestack, pt.ID), Msg: fmt.Sprintf(
 			"task %s is stacked on %s, but its branch %s does not hold the parent's head %s (the parent moved since); run `mill sync` or `mill keep` so it is restacked",
 			t.ID, pt.ID, br.Name, strx.Short(pb.HeadSHA))}
 	}
@@ -997,7 +1014,7 @@ func queuedOn(cfg config.Config, t store.Task, br store.Branch, parent string) e
 	if cfg.PublishStacked || br.PublishedRef != "" || br.PublishedSHA != "" {
 		return nil
 	}
-	return &RefusedError{Rule: ruleParent, Parent: parent, Msg: fmt.Sprintf(
+	return &RefusedError{Rule: ruleParent, Parent: parent, Wait: parentWait(store.WaitForLand, parent), Msg: fmt.Sprintf(
 		"task %s is stacked on %s, which is published; it publishes once %s has landed", t.ID, parent, parent)}
 }
 
@@ -1039,7 +1056,9 @@ func checkLandedDeps(ctx context.Context, s *store.Store, cfg config.Config, roo
 	if len(missing) == 0 {
 		return nil
 	}
-	return &RefusedError{Rule: ruleParent, Parent: parent, RestackParent: true, Msg: fmt.Sprintf(
+	w := parentWait(store.WaitForRestack, parent)
+	w.Ref = parent
+	return &RefusedError{Rule: ruleParent, Parent: parent, RestackParent: true, Wait: w, Msg: fmt.Sprintf(
 		"task %s depends on %s, but its parent %s is published on %s at %s, which does not contain it, so the published commit would lack it; the parent %s must be restacked onto %s first (`mill sync` or `mill keep` restack it), then %s publishes",
 		id, strings.Join(missing, ", "), parent, pb.PublishedRef, strx.Short(pb.PublishedSHA), parent, cfg.BaseBranch, id)}
 }

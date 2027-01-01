@@ -291,7 +291,7 @@ func guardParent(ctx context.Context, o Options) (Options, string, error) {
 		}
 		if !landed {
 			// Never publish into the merged parent's branch: the task waits for the parent.
-			return o, "", &RefusedError{Rule: ruleParent, Parent: ps.ParentID, Msg: fmt.Sprintf(
+			return o, "", &RefusedError{Rule: ruleParent, Parent: ps.ParentID, Wait: parentWait(store.WaitForLand, ps.ParentID), Msg: fmt.Sprintf(
 				"its parent %s was merged into %s on %s (%s) but could not be recorded landed yet (it is busy); nothing was pushed, run `mill sync` again",
 				ps.ParentID, o.Cfg.BaseBranch, o.Cfg.Remote, ps.Ref)}
 		}
@@ -335,7 +335,11 @@ func ontoEmptyParent(ctx context.Context, o Options, landed string) error {
 			break
 		}
 	}
-	return &RefusedError{Rule: ruleParent, Parent: parent, Msg: fmt.Sprintf(
+	w := moveWait(o.Cfg.BaseBranch)
+	if parent == "" {
+		w = parentWait("") // every dependency landed since the stack was read: none to name
+	}
+	return &RefusedError{Rule: ruleParent, Parent: parent, Wait: w, Msg: fmt.Sprintf(
 		"%s has landed, but task %s is stacked on it through %s, which has no net change and lands next, and its branch is still based on that task's; run `mill sync` to move it onto %s first",
 		landed, o.TaskID, parent, o.Cfg.BaseBranch)}
 }

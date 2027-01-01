@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strings"
 
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
@@ -36,6 +35,8 @@ type Published struct {
 type Waiting struct {
 	TaskID string `json:"task_id"`
 	Reason string `json:"reason"`
+	// Wait is what it waits on, as data; Reason is its text.
+	Wait store.Wait `json:"-"`
 	// MoveOnto is set when the task waits only because a landed dependency's branch is still
 	// its base (NeedsMove): moving it onto MoveOnto, as `mill sync` does, lets it publish.
 	MoveOnto string `json:"move_onto,omitempty"`
@@ -83,7 +84,7 @@ type Options struct {
 }
 
 // waitingForSlot is why a task that conflicts with the base waits when Move found no agent slot.
-const waitingForSlot = "conflicts with the base branch and waits for a free agent slot (max_parallel) to resolve it"
+var waitingForSlot = store.Wait{Kind: store.WaitSlot, Ref: store.WaitSlotAgents, For: store.WaitForResolve}
 
 type drainer struct {
 	Options
@@ -273,13 +274,14 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 	}
 	pr, err := r.Result, r.Err
 	if r.Outcome == publish.WaitingForParent {
-		reason := WaitingReason(err)
+		wait := WaitOf(err)
+		reason := wait.Text()
 		onto, _ := NeedsMove(err)
-		d.res.Waiting = append(d.res.Waiting, Waiting{TaskID: t.ID, Reason: reason, MoveOnto: onto})
+		d.res.Waiting = append(d.res.Waiting, Waiting{TaskID: t.ID, Reason: reason, Wait: wait, MoveOnto: onto})
 		if onto == "" || !d.CallerMoves {
 			d.logf("%s: approved, %s", t.ID, reason)
 		}
-		if _, err := d.Store.RecordApprovalWaiting(ctx, t.ID, attempt, reason, WaitsFor(err)...); err != nil {
+		if _, err := d.Store.RecordApprovalWait(ctx, t.ID, attempt, wait); err != nil {
 			return fmt.Errorf("record why %s waits: %w", t.ID, err)
 		}
 		return nil
@@ -336,9 +338,10 @@ func (d *drainer) moveOntoBase(ctx context.Context, id string, attempt int) (lat
 		return attempt, false, d.moveInterrupted(context.WithoutCancel(ctx), old, attempt, merr, cerr)
 	}
 	if errors.Is(merr, taskmove.ErrNoAgentSlot) {
-		d.res.Waiting = append(d.res.Waiting, Waiting{TaskID: id, Reason: waitingForSlot})
-		d.logf("%s: approved, %s", id, waitingForSlot)
-		if _, err := d.Store.RecordApprovalWaiting(ctx, id, attempt, waitingForSlot); err != nil {
+		reason := waitingForSlot.Text()
+		d.res.Waiting = append(d.res.Waiting, Waiting{TaskID: id, Reason: reason, Wait: waitingForSlot})
+		d.logf("%s: approved, %s", id, reason)
+		if _, err := d.Store.RecordApprovalWait(ctx, id, attempt, waitingForSlot); err != nil {
 			return attempt, false, fmt.Errorf("record why %s waits: %w", id, err)
 		}
 		return attempt, false, nil
@@ -467,106 +470,31 @@ func (d *drainer) logf(format string, a ...any) {
 	}
 }
 
-// WaitingReason says what a task refused by the dependency rule waits for, starting with
-// "publishes", or with "lands" for a task with no net change.
-func WaitingReason(err error) string {
-	const unknown = "publishes when its dependencies are published or landed"
+// WaitOf is what a task refused by the dependency rule waits on (publish.RefusedError.Wait). An
+// error that carries no wait is a wait for dependencies mill cannot name.
+func WaitOf(err error) store.Wait {
 	var re *publish.RefusedError
-	if !errors.As(err, &re) {
-		return unknown
+	if errors.As(err, &re) && !re.Wait.IsZero() {
+		return re.Wait
 	}
-	msg := re.Msg
-	switch {
-	case re.Parent == "" && strings.Contains(msg, "every other dependency must have landed"):
-		switch deps := notLandedDeps(msg); len(deps) {
-		case 0:
-		case 1:
-			return fmt.Sprintf("publishes when %s lands; run `mill sync` after merging it", deps[0])
-		default:
-			return fmt.Sprintf("publishes when %s land; run `mill sync` after merging them", strings.Join(deps, ", "))
-		}
-		return "publishes when its other dependencies land; run `mill sync` after merging them"
-	case re.Parent == "":
-		return unknown
-	case strings.Contains(msg, "has no net change against"):
-		return fmt.Sprintf("lands when %s lands: it has no net change", re.Parent)
-	case re.RestackParent:
-		return fmt.Sprintf("publishes after %s is restacked onto the base branch and published again (`mill sync` or `mill keep` restack it): %s lacks a landed dependency", re.Parent, re.Parent)
-	case strings.Contains(msg, "its branch is still based on"):
-		base := between(msg, "to move it onto ", " first")
-		if base == "" {
-			base = "the base branch"
-		}
-		return fmt.Sprintf("publishes when `mill sync` moves it onto %s", base)
-	case re.Restack:
-		return fmt.Sprintf("publishes after `mill sync` or `mill keep` restacks it onto %s", re.Parent)
-	case strings.Contains(msg, "that are not published"):
-		return fmt.Sprintf("publishes when %s publishes its new changes", re.Parent)
-	case strings.Contains(msg, "publish it first"):
-		return fmt.Sprintf("publishes when %s is published", re.Parent)
-	case strings.Contains(msg, "land"):
-		return fmt.Sprintf("publishes when %s lands; run `mill sync` after merging it", re.Parent)
-	}
-	return fmt.Sprintf("publishes when %s is published or lands", re.Parent)
+	return store.Wait{Kind: store.WaitParent}
 }
 
+// WaitingReason says what a task refused by the dependency rule waits for, starting with
+// "publishes", or with "lands" for a task with no net change.
+func WaitingReason(err error) string { return WaitOf(err).Text() }
+
 // NeedsMove reports whether err is a refusal by the dependency rule only because a landed
-// dependency's branch is still the task's base ("its branch is still based on ...; run `mill
-// sync` to move it onto X first"), and returns X, the branch to move it onto.
+// dependency's branch is still the task's base, and returns the branch to move it onto, as
+// `mill sync` does.
 func NeedsMove(err error) (base string, ok bool) {
-	var re *publish.RefusedError
-	if !errors.As(err, &re) || re.Parent == "" || re.RestackParent ||
-		strings.Contains(re.Msg, "has no net change against") || !strings.Contains(re.Msg, "its branch is still based on") {
+	w := WaitOf(err)
+	if w.Kind != store.WaitParent || w.For != store.WaitForRestack || w.Base == "" {
 		return "", false
 	}
-	base = between(re.Msg, "to move it onto ", " first")
-	return base, base != ""
+	return w.Base, true
 }
 
 // WaitsFor lists the tasks WaitingReason(err) names, whose publish or landing ends that reason;
 // nil when it names none.
-func WaitsFor(err error) []string {
-	var re *publish.RefusedError
-	if !errors.As(err, &re) {
-		return nil
-	}
-	if re.Parent == "" {
-		if strings.Contains(re.Msg, "every other dependency must have landed") {
-			return notLandedDeps(re.Msg)
-		}
-		return nil
-	}
-	if !strings.Contains(WaitingReason(err), re.Parent) {
-		return nil
-	}
-	return []string{re.Parent}
-}
-
-// notLandedDeps reads the dependencies a fan-in refusal lists as not landed ("..., but g/b is
-// verified, g/c is published") and returns them, nil if there are none.
-func notLandedDeps(msg string) []string {
-	i := strings.LastIndex(msg, ", but ")
-	if i < 0 {
-		return nil
-	}
-	var deps []string
-	for _, part := range strings.Split(msg[i+len(", but "):], ", ") {
-		if id, _, ok := strings.Cut(part, " is "); ok && id != "" {
-			deps = append(deps, id)
-		}
-	}
-	return deps
-}
-
-// between returns the text of s between the first before and the next after, "" if absent.
-func between(s, before, after string) string {
-	_, rest, ok := strings.Cut(s, before)
-	if !ok {
-		return ""
-	}
-	v, _, ok := strings.Cut(rest, after)
-	if !ok {
-		return ""
-	}
-	return v
-}
+func WaitsFor(err error) []string { return WaitOf(err).Tasks }
