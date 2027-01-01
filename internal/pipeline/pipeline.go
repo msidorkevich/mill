@@ -489,11 +489,15 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 
 	slot := AgentSlotFrom(ctx)
 	// transient is set when the latest attempt ended on a transient implementer error.
-	// reran counts the attempt numbers verifier re-runs and resolver runs took: they are not
-	// implementer attempts.
+	// reran counts the attempt numbers verifier re-runs and resolver runs took, and those of
+	// implementers cut off by sleep or retried after a timeout: they do not use up max_attempts.
 	var transient bool
 	// uncounted counts the attempts that failed with only new verifier findings: they do not use up max_attempts.
 	reran, uncounted := 0, 0
+	// timeoutRetried is set once this run retried an implementer that timed out. retryTimeout is
+	// the timeout of that retry, zero for every other attempt.
+	var timeoutRetried bool
+	var retryTimeout time.Duration
 	// taken counts the numbers after n that the resolver runs of attempt n took.
 	taken := 0
 	for n := prev + 1; n <= prev+p.Cfg.MaxAttempts+extra+reran+uncounted; n, reran, taken = n+1+taken, reran+taken, 0 {
@@ -593,7 +597,11 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			if err != nil {
 				return out, errors.Join(err, p.cancelStart(ctx, st.id))
 			}
-			ar, err := p.agent(ctx, t, st.id, n, runner.RoleImplementer, implModel, implWhy, implPrompt, prompt.ImplementerSchema, ImplementerTools, limits, br.Worktree, logDir)
+			timeout := p.Cfg.Runner.AttemptTimeout.Duration
+			if retryTimeout > 0 {
+				timeout, retryTimeout = retryTimeout, 0
+			}
+			ar, err := p.agent(ctx, t, st.id, n, runner.RoleImplementer, implModel, implWhy, implPrompt, prompt.ImplementerSchema, ImplementerTools, limits, timeout, br.Worktree, logDir)
 			if err != nil {
 				return out, err
 			}
@@ -617,6 +625,22 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				}
 				if saved.Saved {
 					p.logf("%s a%d saved uncommitted changes to %s (%d file(s)); worktree reset to %s", t.ID, n, saved.Patch, len(saved.Files), strx.ShortN(br.HeadSHA, 10))
+				}
+				if ar.timedOut && !timeoutRetried {
+					// The first timeout of this run is no attempt: the next one keeps the findings
+					// this one started with and gets twice the time.
+					timeoutRetried, retryTimeout = true, 2*timeout
+					data := store.AttemptTimeoutRetryData{Attempt: n, Timeout: timeout.String(), RetryTimeout: retryTimeout.String()}
+					if _, err := p.Store.AppendEvent(ctx, "attempt-timeout-retry", "", t.ID, data); err != nil {
+						return out, fmt.Errorf("record that attempt %d of %s timed out and is retried: %w; check the database and run the task again", n, t.ID, err)
+					}
+					p.logf("%s a%d implementer timed out after %s; retrying once with %s", t.ID, n, timeout, retryTimeout)
+					out.Attempts--
+					reran++
+					continue
+				}
+				if ar.timedOut {
+					ar.stop += "; it was already retried once with twice the timeout"
 				}
 				return p.block(ctx, t.ID, store.PhaseImplement, ar.stop, out, nil)
 			}
@@ -1275,7 +1299,7 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 		return out, nil, true, "", fmt.Errorf("read HEAD of worktree %s before the verifier of attempt %d: %w; check that it is a git worktree", v.br.Worktree, n, err)
 	}
 	ran = true
-	vr, err := p.agent(ctx, t, st.id, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, v.limits, v.br.Worktree, v.logDir)
+	vr, err := p.agent(ctx, t, st.id, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, v.limits, p.Cfg.Runner.AttemptTimeout.Duration, v.br.Worktree, v.logDir)
 	if err != nil {
 		return out, nil, true, "", err
 	}
@@ -2047,14 +2071,17 @@ type agentRun struct {
 	// slept is true when the machine slept during the run. A timeout or failure of a run
 	// that slept is turned into a transient result.
 	slept bool
+	// timedOut is true when the run hit its timeout. It is false when the machine slept during
+	// the run or the task's own context was cancelled.
+	timedOut bool
 }
 
 // agent runs one agent as attempt row id, which startAttempt inserted, with budget
 // enforcement (BG1) and records how the attempt ended.
 // model is the model the agent runs on and modelWhy why it was chosen; both are recorded on
-// the attempt.
+// the attempt. The run is stopped after timeout.
 func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, role runner.Role, model, modelWhy, promptText string,
-	schema json.RawMessage, tools []string, limits budget.Limits, dir, logDir string) (agentRun, error) {
+	schema json.RawMessage, tools []string, limits budget.Limits, timeout time.Duration, dir, logDir string) (agentRun, error) {
 	if err := p.Store.SetAttemptRunner(ctx, id, p.runnerName(role)); err != nil {
 		return agentRun{}, errors.Join(err, p.cancelStart(ctx, id))
 	}
@@ -2065,7 +2092,7 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 	if err := p.Store.SetAttemptMarker(ctx, id, marker); err != nil {
 		return agentRun{}, errors.Join(err, p.cancelStart(ctx, id))
 	}
-	rctx, cancel := context.WithTimeout(ctx, p.Cfg.Runner.AttemptTimeout.Duration)
+	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	var mu sync.Mutex
@@ -2185,11 +2212,12 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 		ar.stop = "interrupted"
 	case res.Status == runner.StatusCancelled && errors.Is(rctx.Err(), context.DeadlineExceeded):
 		status = "timeout"
-		ar.stop = fmt.Sprintf("%s timed out after %s in attempt %d", role, p.Cfg.Runner.AttemptTimeout.Duration, n)
+		ar.timedOut = true
+		ar.stop = fmt.Sprintf("%s timed out after %s in attempt %d", role, timeout, n)
 	}
 
 	if span != nil && span.Slept() {
-		ar.slept = true
+		ar.slept, ar.timedOut = true, false
 		failed := runErr == nil && (res.Status == runner.StatusError || ar.stop != "" && status == "timeout")
 		if failed && (role == runner.RoleImplementer || role == runner.RoleVerifier) {
 			// The machine slept: the run was cut off, not wrong. No attempt counts.
