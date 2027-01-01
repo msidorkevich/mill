@@ -525,7 +525,11 @@ step deletes the inline code it replaces**; no step leaves the old path as a fal
    moves them into the queue, and operations started from the command line (`mill task rebase`,
    `mill task retry`) with the step they are in. Each task that waits gets one line saying on what:
    a combined check with the named tasks, a red base, a gate slot, its budget, or the operator. As
-   the next steps move each kind into the queue, its rows come from the queue instead.
+   the next steps move each kind into the queue, its rows come from the queue instead. Waits
+   become data (CQ10): a kind and a reference, derived by one function, in place of the wait
+   reason strings set in many places. A wait whose reference is gone is shown as a dead wait
+   (for example "waits for a re-gate, but no gate is queued"), so it is seen at once; the re-run
+   of a gate's failed tests is its own row.
 3. **Agents.** Implement, verify, fix and resolve attempts become commands; starting a task is
    enqueueing its first attempt.
 4. **Quick commands.** Fetch, landing, restack, publish and re-publish, marking ready, CI polls
@@ -534,9 +538,12 @@ step deletes the inline code it replaces**; no step leaves the old path as a fal
    timer plus the executor, and takes up goals on every pass. The pass's catch-up logic (tasks gone
    stale during a pass, "again" passes, re-checks that a task landed while a fixer ran) goes.
    `mill keep --watch` goes (finding 349); `mill sync` and the other one-shot commands enqueue
-   (CQ8).
+   (CQ8). The pass decides from the stored state alone (CQ11): nothing a process remembered
+   between passes decides anything, so a dead wait is decided again on the next pass. The
+   decisions are written as pure functions of the stored state (state in, commands out), still in
+   today's packages, so that M13 moves them instead of rewriting them.
 
-**Requirements:** CQ1–CQ9, KP0, KP8.
+**Requirements:** CQ1–CQ11, KP0, KP8.
 **Exit criteria:**
 
 - a test with a gate slot busy for a long time shows that, meanwhile, a green PR of another task
@@ -548,4 +555,54 @@ step deletes the inline code it replaces**; no step leaves the old path as a fal
 - the TUI's Running now pane and `mill watch` list every running and queued command with why it
   waits, every running agent attempt and command-line operation, and for every waiting task what
   it waits on;
-- a restart of `mill run` while commands are queued and running loses none and runs none twice.
+- a restart of `mill run` while commands are queued and running loses none and runs none twice;
+- every wait is recorded as a kind and a reference, and a test over every wait kind shows that
+  each reference is live or the next pass decides again: a task whose gate already ran but whose
+  re-publish was never queued is re-published, and a green, combined-checked PR left a draft is
+  marked ready, each within one pass.
+
+## M13. Pure core and state machines
+
+Finishing g198 on 2026-12-31 took thirteen attempts of one task, and most of the time went to
+finding problems late: in CI instead of the gate, after a restack instead of before it, and by an
+operator instead of by mill. Decisions and effects are mixed: the keeper decides whether to
+re-publish in the middle of running git, reading the forge and writing the store, so testing a
+decision means setting all of them up. `internal/cli` holds 1,068 test functions, most of them
+small end-to-end runs; one uncached run of the package starts about 115,000 git processes and
+keeps 3 of 12 CPUs busy. Mill also stopped, again and again, in states nothing led out of: a task
+held on a red base nobody re-ran, stacked tasks blocked behind a parent that was sent back, PRs
+left as drafts waiting for a re-gate that was never queued.
+
+The design is a pure core and an effect shell (CO1–CO3), with domain models as state machines
+(CO4–CO6). The boundary is enforced by the build, so new code cannot put an effect into the
+core. This milestone comes after M12: M12 step 5 leaves the pass's decisions as pure functions,
+and M13 moves them first.
+
+1. **The boundary.** `internal/core` and `internal/shell` exist, and `make check` runs the
+   purity check (CO3). The command types the core returns and the shell carries out are defined.
+   From this step all new decision code goes into the core. CLAUDE.md and the planner prompt
+   state the rule and the test layers (TS4, TS5).
+2. **State machines.** Goal, task, attempt, review, command and combined check become core state
+   machines with transition functions (CO4). `mill doctor` checks the stored state against them
+   (CO5), and the test of CO6 runs in the gate.
+3. **The pass's decisions move.** The pure decisions M12 step 5 left in the keeper and the
+   scheduler move into the core; their tests move with them, and the end-to-end tests that only
+   covered those decisions are deleted.
+4. **The remaining decisions move, one area per goal:** the CI fix (unrelated failure, real
+   failure or stale base), the combined check (next probe or verdict), the scheduler (what
+   starts next), the pipeline attempt (re-run, triage, retry, block) and the planner's checks.
+   Each goal deletes the shell code and the tests it replaces, and splits the commands it touches
+   out of `internal/cli` into smaller packages.
+
+**Requirements:** CO1–CO6, TS4, TS5.
+**Exit criteria:**
+
+- `make check` fails on a core package that imports an effectful package or calls an effectful
+  function, directly or through another package;
+- every domain model is a state machine whose illegal transitions return an error, and
+  `mill doctor` names a stored record that breaks its machine or an invariant;
+- the test of CO6 passes: every non-terminal state has an exit that needs no person, except
+  waiting for a merge and the states that name the operator;
+- the decisions of the keeper, the CI fix, the combined check, the scheduler and the pipeline
+  attempt are core functions with unit tests, and the end-to-end tests cover only happy paths;
+- an uncached run of the test suite is measured against the numbers recorded under finding 382.
