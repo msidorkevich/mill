@@ -1567,7 +1567,7 @@ that is being redone. The scheduler clears it when the task starts or its status
   is red at `<sha>`, and the task's owns reach one of the failing packages, or mill cannot tell what they
   reach. `<tests>` names up to five failing tests as `<pkg> <Test>` (`and <n> more` for the rest), or
   `its checks` when no test is named. Unlike the other texts it is stored without the `waiting: ` prefix,
-  so `mill watch` shows `waiting: base branch red: ...`. The scheduler clears it when the base is no
+  so `mill goal show` shows `<task>: base branch red: ...`. The scheduler clears it when the base is no
   longer red. The hold rule is in the GUIDE, under Base branch CI.
 
 - `waiting for <goal/task> to be published again` (for example `waiting for g1/a to be published again`):
@@ -1584,16 +1584,110 @@ A pending task whose dependencies are not done records no reason, unless one of 
 reason either. While a gate waits for the machine load the scheduler starts no agent and records no
 reason; the gate's phase is `waiting for load` (see [Gate load wait](#gate-load-wait)).
 
-A blocked task is listed among the running-now rows of `mill watch` and `mill needs` too, as `<task>  waiting: <why>`.
-When the block clears by itself (its `block_clear` kind is `task-lands`, `goal-lands`, `reachable`,
-`base-moved`, `host-works`, `slept` or `ci-green`), `<why>` is the phrase that says what clears it: for
-example `waiting: clears when g1/x lands`, `waiting: clears when the API and origin are reachable` or
-`waiting: clears when CI at <sha8> passes`. Only a block the operator clears reads `waiting: the operator:
-<reason>`, and a block of the task budget reads `waiting: its budget`.
+A blocked task is listed among the Running now rows of `mill watch` and `mill needs` too. When the block
+clears by itself (its `block_clear` kind is `task-lands`, `goal-lands`, `reachable`, `base-moved`,
+`host-works`, `slept` or `ci-green`), the row reads `<task>  blocked, <what clears it>; to go on before
+that: mill task retry <task>`, for example with `clears when g1/x lands`, `clears when the API and origin
+are reachable` or `clears when CI at <sha8> passes`. Only a block the operator clears reads `blocked:
+<reason>; resolve it, then run: mill task retry <task>`, and a block of the task budget reads `grant
+budget: mill task grant <task>`. These replace the earlier rows `waiting: clears when g1/x lands`,
+`waiting: the operator: <reason>` and `waiting: its budget`.
 
-`wait_reason` is shown by `mill watch` (`<task>  waiting: <reason>`), by `mill goal show` (the task's
-`waiting` text, or the reason of its approval when it is approved), by the dashboard's Tasks row and
-detail (`waiting: <reason>`), and in the JSON as `wait_reason`.
+`wait_reason` is shown by `mill goal show` (`<task>: <reason>`, or the reason of its approval when the
+task is approved), by the dashboard's Tasks row (`<reason>`) and detail (`waiting: <reason>`), and in the
+JSON as `wait_reason`. The Running now rows of `mill watch`, `mill needs` and the dashboard show the same
+wait in other words: `<task>  until <what ends it>`, or what to do (see the GUIDE's
+[Running now](GUIDE.md#running-now)).
+
+### Wait objects (`wait`)
+
+A waiting task has one wait, as data. Mill derives it from the task's stored state: it is the wait recorded
+on the task (the `wait` object of the JSON) or, without one, what the task's block, approval, dependencies
+or published PR waits for. The texts below are those of `wait_reason`, which is rendered from the wait, of
+`mill goal show` and of the Tasks rows; the live rows of Running now say `until ...` or what to do instead.
+
+A dead wait is one that meets its kind's condition below. All displayed lines and the `dead-wait` event then
+say `waits for <what>, but <why>`, for example `waits for a re-gate, but no gate is queued`; `wait_reason`
+in the JSON keeps the live text. In the conditions, tasks are gone when all of them landed or one of them
+was dropped.
+
+The object's fields are `kind`, `ref`, `tasks`, `head`, `base`, `for`, `detail` and `limit`: the kind and the
+references identify the wait and make its key (the `key` of [dead-wait](#event-stream-mill-events));
+`detail` and `limit` only explain it. Each kind:
+
+- `command`: a mill command; `for` is its kind, `head` the commit, `ref` the command id when known. Text:
+  `waits for its <for> command at <sha8>`, or `waits for its <for> command` without `head`. A gate of a
+  commit reads `its head <sha8> is re-gated; it is re-published when the gate ends`, and a gate of an approved task's restacked branch reads
+  `publishes after its restacked branch is re-checked`. Dead when no command of that kind is queued or
+  running for the task (for a gate, none for `head`), and the task has no claim; the text is then
+  `waits for a re-gate, but no gate is queued` or `waits for its <for> command, but no <for> command is
+  queued`.
+- `ci-run`: the CI run of `head`. Text: `CI running at <sha8>`. Dead when no run started for the commit
+  within the grace after its push: `waits for the CI of <sha8>, but no run started since its push`.
+- `pr-merge`: the merge of the PR of `tasks`. Text: `waits for <tasks> to land`. Dead when `tasks` are
+  gone, for example `waits for the PR of g1/a to merge, but it landed`.
+- `slot`: a free slot of the class `ref` (`agents`, `gates` or `in-flight`); `limit` is the slots in all and
+  `for`, part of the reference and the key, is `resolve` when the slot is for the agent that resolves a
+  conflict with the base branch. Never dead. Text by class:
+  - `agents`: `waiting for a free agent slot (max_parallel = <n>)`; with `for` `resolve`, which has no
+    `limit`, `conflicts with the base branch and waits for a free agent slot (max_parallel) to resolve it`;
+  - `gates`: `a gate slot`;
+  - `in-flight`: `waiting: max_in_flight = <n> tasks started`; with `detail` `battery`, `waiting: on
+    battery, one agent at a time` for a limit of one and `waiting: on battery, <n> agents at a time` for a
+    higher one.
+- `budget`: `ref` is the task or goal whose budget it is. Text: `its budget`. Never dead.
+- `combined`: a combined check of the task at `head` with `tasks` on the base tip `base`; `detail` is the path
+  they share. Text: `waits for a combined check with <tasks> (both change <path>)`. Never dead while a
+  combined check runs. Otherwise dead when a next check cannot take one of its tasks, or when the last
+  check of their heads did not cover them green (an unchanged check is not repeated): `waits for a combined
+  check with <tasks>, but <why>`, where `<why>` is `<task> landed`, `<task> is <status>`, `<task> is not
+  gated at its head and no gate is queued` or `the last check of these heads was not green`.
+- `base-red`: a green CI of the base branch `ref`, red at `head`; `detail` lists the failing tests. Text:
+  `base branch red: <branch> at <sha7> fails <tests>; starts when it is green`, with `its checks` for
+  `<tests>` when `detail` is empty. Dead when the base CI is
+  not red at `head`: `waits for a green CI of <branch>, but its CI is not red at <sha7>`.
+- `parent`: what `for` names happens to `tasks`. By `for`:
+  - `land`: ``publishes when <task> lands; run `mill sync` after merging it``, for several tasks ``publishes
+    when <tasks> land; run `mill sync` after merging them``, and without `tasks` ``publishes when its other
+    dependencies land; run `mill sync` after merging them``. With `detail` `no net change`: `lands when
+    <task> lands: it has no net change`. Dead when `tasks` are gone: `waits for <tasks> to land, but it was
+    dropped`.
+  - `publish`: `publishes when <tasks> is published`. Dead when `tasks` are gone: `waits for
+    g202/cli-test-templates to publish, but it landed`.
+  - `publish-changes`: `publishes when <tasks> publishes its new changes`. Dead when `tasks` are gone:
+    `waits for <tasks> to publish its new changes, but it landed`.
+  - `restack` with `base`: ``publishes when `mill sync` moves it onto <base>``. Never dead.
+  - `restack` with `ref`: ``publishes after <ref> is restacked onto the base branch and published again
+    (`mill sync` or `mill keep` restack it): <ref> lacks a landed dependency``. Dead when `ref` is gone:
+    `waits for <ref> to be restacked, but it landed`.
+  - `restack` with neither: ``publishes after `mill sync` or `mill keep` restacks it onto <tasks>``. Dead
+    when `tasks` are gone: `waits for a restack onto <tasks>, but it landed`.
+  - `redo`: `waiting for <tasks> to be published again`. Dead when `tasks` are gone: `waits for <tasks> to be
+    published again, but it landed`.
+  - empty, for a publish or a landing, whichever comes first: `publishes when <tasks> is published or
+    lands`, or, without `tasks`, `publishes when its dependencies are published or landed`. Never dead.
+- `task`: the running task `tasks[0]`, which shares the glob `detail`; with `for` `ci-fix`, the CI fix of
+  that task. Text: `waiting: shares <glob> with <task> (running)`, or `waiting: CI fix of <task> takes the
+  next agent slot`. Dead for the CI fix when no CI fix command is queued or running for
+  the task: `waits for the CI fix of <task>, but no ci-fix command is queued`; otherwise when the
+  task is no longer running: `waits for <task> to finish, but it is no longer running`.
+- `hold`: the run is held until `ref` works (`host` or `reachable`). Text: `waiting for the host to work`
+  or `waiting for the API and origin to be reachable`. Never dead.
+- `block`: what clears the task's block: `for` is the clear kind and `ref` its reference (the
+  [block reasons](#block-wait-and-move-reasons)). Never dead. Text by clear kind:
+  `clears when <ref> lands` (`task-lands`, `goal-lands`), `clears when the API and origin are reachable`
+  (`reachable`), `clears when the base branch moves past <ref>` (`base-moved`; without `ref`, `clears when
+  the base branch moves`), `clears when CI at <sha8> passes` (`ci-green`), `clears when the host works
+  again` (`host-works`), `clears once the machine is awake` (`slept`) or `waits for the operator`
+  (`operator`).
+- `pass`: mill's next pass; `detail` `restacked` says the gate of the restacked branch comes first. Text:
+  `publishes after its restacked branch is re-checked` or ``publishes when a keeper pass or `mill sync`
+  next reaches it``. Never dead.
+- `operator`: the operator; `detail` is the reason, `for` `remote` when a git remote must be configured.
+  Text: `the operator: <reason>`, or ``publishes when a remote is configured; run `mill sync` then``. Never
+  dead.
+
+A kind that this mill does not know, written by a newer one, has the text `waiting: <key>` and is never dead.
 
 ### Queue waits (`waiting`)
 
@@ -2372,11 +2466,15 @@ The kind `marked-ready` (scope `task`) records that the keeper's `ready` event s
 The kind `task-approval-waiting` (scope `task`) records why an approved task is not published yet:
 `attempt` (the approved attempt), `reason` (one of the [queue waits](#queue-waits-waiting)), `waits_for`
 (the tasks the reason names, omitted when none) and `wait` (the same wait as data, omitted when it was
-not recorded; see `wait` under [the versioned JSON documents](#versioned-json-documents)).
+not recorded: the [wait object](#wait-objects-wait), with the same kinds and references as the `wait` of
+[the versioned JSON documents](#versioned-json-documents)).
 
-The kind `dead-wait` (scope `task`) is declared for a recorded wait that nothing will end: `wait` (the wait
-as data), `key` (the kind and references that identify it), `text` (the sentence shown for it) and `why`
-(why nothing will end it).
+The kind `dead-wait` (scope `task`) records a wait that nothing will end (see [Wait objects](#wait-objects-wait)).
+It is written once per task and reference: the first time the keeper sees the dead wait, and never again for
+that task and the same key. It has `wait` (the wait as data), `key` (the kind and references that identify
+it, such as `command head="<sha>" for="gate"`), `text` (the sentence shown for it, such as `waits for a re-gate,
+but no gate is queued`) and `why` (why nothing will end it, such as `no gate is queued`). Mill only shows the
+dead wait for now: it takes no action on the task.
 
 The kind `leftover_killed` (scope `task`) records the leftover processes that mill killed after an
 attempt or a gate command, one event for each run that killed any. For an attempt, the event has `n`,
