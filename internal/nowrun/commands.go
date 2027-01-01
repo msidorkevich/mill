@@ -10,6 +10,7 @@ import (
 
 // commandRows lists every queued and running command of the command queue. A claimed command
 // that has not started waits on its Waiting note; a queued one on what o.QueuedWaits says.
+// A running command with a step has a second row for the step right after its own.
 func commandRows(ctx context.Context, s *store.Store, o Options) ([]Row, error) {
 	if o.QueuedWaits == nil {
 		return nil, errors.New("Options.QueuedWaits is nil; pass a closure over store.QueuedCommandWaits with the configured max_parallel_gates")
@@ -41,6 +42,10 @@ func commandRows(ctx context.Context, s *store.Store, o Options) ([]Row, error) 
 			r.Waits = waits[c.ID]
 		}
 		out = append(out, r)
+		if c.State == store.CommandRunning && c.Step != "" {
+			out = append(out, Row{Kind: KindCommand, TaskID: c.TaskID, What: c.Step, State: c.State,
+				Holder: c.Holder, Since: c.StepSince})
+		}
 	}
 	return out, nil
 }

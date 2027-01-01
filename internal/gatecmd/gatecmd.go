@@ -217,6 +217,10 @@ func RunQueued(ctx context.Context, d Deps, cmd store.Command) (Outcome, error) 
 
 	ref := filepath.Join(d.Paths.Runs, "gates", fmt.Sprintf("%d.json", cmd.ID))
 	h := Hooks{Prefix: fmt.Sprintf("gate %d", cmd.ID), LogID: cmd.ID}
+	// The store's error is the gate's error, also when the command was requeued or taken over.
+	h.OnRerun = func(ctx context.Context, step string) error {
+		return d.Store.SetCommandStep(ctx, cmd.ID, cmd.Holder, step, d.now())
+	}
 	var left triageLeftovers
 	h.Leftovers = &left
 	if in.Triage != nil {
@@ -338,7 +342,7 @@ func run(ctx context.Context, d Deps, cfg config.Config, in Input, h Hooks) (out
 			Host: d.Host, Fallback: host.NewExec(), Dir: dir, Cmds: in.Cmds, ChangedFiles: in.ChangedFiles, LogDir: logDir,
 			Env: env, ExtraEnv: cfg.GateEnv, SpareProcesses: cfg.SpareProcessRegexps(), Timeout: cfg.GateTimeout.Duration,
 			Nice: cfg.GateNice, Label: lbl, TestReports: cfg.TestReports, Probe: probe, NarrowFirst: in.NarrowFirst,
-			ReapGrace: d.ReapGrace, ReapPoll: d.ReapPoll,
+			ReapGrace: d.ReapGrace, ReapPoll: d.ReapPoll, OnRerun: h.OnRerun,
 		},
 		Now:        d.Now,
 		Load:       load,
