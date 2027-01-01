@@ -5425,11 +5425,12 @@ docs task ticks it and moves it into the goal's section.
   pipeline has no GateEnd"); the re-run of those tests took ten more minutes and failed them
   again. When every failure has the same message, or the message names code the change added,
   the re-run should be skipped.
-- [ ] Finding 387: the re-run of failed tests is invisible. Its herdr tab has the same label as the
+- [x] Finding 387: the re-run of failed tests is invisible. Its herdr tab has the same label as the
   gate ("... a7 gate 1"), and it runs plain `go test -run ...`, which prints nothing until a
   package ends, so the tab stayed empty for nine minutes; `mill watch` kept showing the gate's
   last line ("make: *** Error 1"). The re-run should have its own label ("re-run of 22 failed
   tests"), stream its output (`-json` or `-v`), and show as its own step in `mill watch`.
+  Done (g208/docs-waits-as-data): Fixed in g208: the re-run of a gate's failed tests is its own row in Running now (`re-run of N failed tests`); GUIDE.md describes the row under Running now and REFERENCE.md the wait objects.
 - [x] Finding 388: a task stacked on a parent that is sent back is blocked, not held.
   g198/test-shared-gate-once and docs-gate-commands were verified on top of
   pipeline-task-gate-command; when it went back to pending they became `blocked (prepare)`

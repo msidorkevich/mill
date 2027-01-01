@@ -2406,7 +2406,8 @@ that the tree "was never gated".
   exception is a dependency that was done before and is being redone: the task records
   `waiting for <dep> to be published again`.
 - *A ready pending task that does not start in this poll* records its reason in `wait_reason`, which
-  the dashboard, `mill watch` and `mill goal show` show as `waiting: ...`:
+  the dashboard's Tasks pane and `mill goal show` show (`mill watch` shows the same wait as `until ...`,
+  see [Running now](#running-now)):
   - `waiting: shares <glob> with <task> (running)`: its `owns` globs overlap a running task's.
   - `waiting: max_in_flight = N tasks started`: the run already started `max_in_flight` tasks.
   - `waiting for a free agent slot (max_parallel = N)`: every agent slot is taken. A gate that waits
@@ -3387,21 +3388,89 @@ The examples show the kind of information each row carries; the pane shows the e
 - the input is not ready: the command needs something that is not there yet;
 - the task is claimed: another mill command holds the task's claim (see `mill watch` below).
 
-**Waits of a task.** Each task that waits gets one line that says on what:
+**Waits of a task.** Each task that waits gets one line that says what ends the wait, as `until ...`, or,
+when only you can end it or go on before it ends, what to do:
 
-- a combined check, with the named tasks it merges (`combined check with g1/a, g1/b`);
-- a red base: the base branch's CI is red at its head;
-- a gate slot: the task is waiting for a free gate slot;
-- its budget: a goal or task budget does not cover its next attempt (see the budget limits in
-  [CONFIG.md](CONFIG.md#budget));
+- a parent: `g1/b  until g1/a lands`, or `until g1/a is published`;
+- a combined check, with the named tasks it merges and the path they share:
+  `until a combined check with g1/b passes (both change a.go)`;
+- a red base, the base branch's CI is red at its head:
+  `until the base branch master is green (at abcdef0 it fails TestX)`;
+- a gate slot, the task is waiting for a free one: `until a gate slot is free`;
+- its budget, a goal or task budget does not cover its next attempt (see the budget limits in
+  [CONFIG.md](CONFIG.md#budget)): `grant budget: mill task grant g1/a`, or for a goal's budget
+  `raise [budget.goal] of g1 in .mill/config.toml, then run: mill task retry g1/a`;
 - a block that clears by itself: what clears it, such as `clears when g1/x lands` or `clears when the
   API and origin are reachable`. You need to do nothing (see
-  [Wait reasons](REFERENCE.md#wait-reasons-wait_reason));
+  [Wait reasons](REFERENCE.md#wait-reasons-wait_reason)), but the line also says how to go on earlier:
+  `blocked, clears when g1/x lands; to go on before that: mill task retry g1/a`;
 - the operator, with the reason of the block (`the operator: <reason>`): shown only when you must act,
-  because nothing else clears the block.
+  because nothing else clears the block. The line reads
+  `blocked: <reason>; resolve it, then run: mill task retry g1/a`.
 
-A green draft that waits for a combined check shows that wait on its row. Before this, mill only logged
-the wait.
+While something still runs on a blocked task, its line ends with `something runs on it now: act when that
+ends` instead of a command, as the command would be refused.
+
+A green draft that waits for a combined check has that wait recorded too, and its row shows it. Before
+this, mill only logged the wait.
+
+**One wait per task.** The line of a waiting task comes from one wait, derived from the task's stored
+state. A wait names its kind and its references: a command and its commit, the CI run of a commit, the
+merge of a PR, a slot class, a budget, a combined check, a red base, a parent's publish or landing, a
+running task, a held run, a block, mill's next pass or the operator. The same wait has another text in
+`wait_reason`, in `mill goal show` and on the Tasks rows: where Running now says `until g1/a lands`,
+those say ``publishes when g1/a lands; run `mill sync` after merging it``. The kinds and these texts are
+listed in [Wait objects](REFERENCE.md#wait-objects-wait). A dead wait reads the same in Running now,
+`mill goal show` and the Tasks rows.
+
+**Dead waits.** A wait is dead when nothing will end it any more: the gate it waits for is no longer
+queued, or the parent it waits for has landed. Its line then says what it waits for and why that cannot
+happen, for example:
+
+- `waits for a re-gate, but no gate is queued`;
+- `waits for g202/cli-test-templates to publish, but it landed`.
+
+Mill only shows a dead wait for now: it does not act on the task and writes a `dead-wait` event once for
+each task and wait (see [the dead-wait event](REFERENCE.md#event-stream-mill-events)). The row is listed
+under Needs you in Running now. Its line names no command, so start with `mill task show <id>`, which gives the task's
+state, and then make mill look at the task again:
+
+- after a parent landed, run `mill sync`, which lands merged tasks and restacks the ones stacked on them;
+- for a missing gate or other command of a published task, run `mill keep`, one keeper pass;
+- for a CI run that never started, check on the forge why CI did not run for the commit and start it
+  there, then run `mill sync`;
+- for a task that has not been published, start `mill run <goal>` if no run covers its goal;
+- for a task that is blocked, run `mill task retry <id>`.
+
+These steps do not clear every dead wait. If the line stays, it points to a fault in mill or in the
+task's stored state: report it with the `dead-wait` event (`mill events`).
+
+**Approved and published tasks.** An approved task waiting in the approval queue has a row, with the
+reason its approval waits. The CI run, the merge and the landing of the parent of a published PR are
+merge items of `mill needs` and the Needs you pane while they are live; they appear in Running now only
+when they are dead.
+
+**The re-run of failed tests.** When a gate's failed tests are re-run, the re-run is its own row, right
+below the row of its gate. It says how many failing tests it re-runs (or how many commands, when mill
+cannot tell the tests) and for how long it has run. For example:
+
+`re-run of 22 failed tests g1/a  running 2m00s`
+
+**Groups.** The rows are listed under four headers, in this order, each with its count:
+
+- **Running**: the commands running now and the agent attempts, oldest first;
+- **Queued for a slot**: queued commands whose slot class is full, in start order and numbered; the
+  header names each full class, for example `gates 2 of 2 in use`;
+- **Blocked, clears by itself**: waits that end without a person;
+- **Needs you**: dead waits, and waits that you can act on. Its lines say what to do.
+
+A queued command is in Queued for a slot when its slot class is full; any other queued command (it waits
+for another command of its task, for a claim, or for mill's next look) is in the third group. A wait's
+group follows from its kind: a parent's publish or landing, a task, a combined check, a red base, a hold,
+mill's next pass, a command, a slot and a CI run are in the third group while they are live. A dead wait
+is always in Needs you. The other kinds, a merge, a budget, a block and the operator, are in Needs you: a
+block that clears by itself is there too, as its line offers a retry before that. A
+kind mill does not know is in Needs you, as nothing shows that it ends by itself.
 
 **Enter.** `enter` on a row opens the task, the same detail view as `enter` in Tasks.
 
@@ -3672,8 +3741,8 @@ no command, because nothing in mill fixes the base: the item names the branch, t
 check with its failing tests, and the CI run's link. When tasks are held for the red base, the reason in
 brackets lists them (`holds 2 tasks: g1/a, g2/b`). The item has the key `base-red:<head sha>`, so a new red
 head is a new item. A `needs_you` on_event is sent for it once per key, with `item.kind` `base-red` (see
-[the base-red item](REFERENCE.md#the-base-red-item-of-mill-needs)). The held tasks also show `waiting: base
-branch red: ...` in `mill watch` and `mill goal show`. The item goes when the base turns green.
+[the base-red item](REFERENCE.md#the-base-red-item-of-mill-needs)). The held tasks also show `base branch
+red: ...` in `mill goal show` and `until the base branch <branch> is green ...` in `mill watch`. The item goes when the base turns green.
 
 **Where merges happen.** A merge item's command names the forge it merges on, from the host of the
 remote's URL (`remote`): `github.com` is GitHub, `bitbucket.org` or any host containing
@@ -3930,7 +3999,8 @@ and `battery_min_level` (see [CONFIG.md](CONFIG.md#battery)).
 - **Wait reason.** A pending task that the one-agent limit keeps from starting, while the run is at that
   limit, shows `waiting: on battery, one agent at a time` (or `waiting: on battery, <n> agents at a time`
   when the limit is higher). That replaces the `max_in_flight` text the task would otherwise show. It shows
-  in `mill watch`, the dashboard's Tasks row and the JSON as `wait_reason`, and goes when the task starts or
+  in `mill goal show`, the dashboard's Tasks row and the JSON as `wait_reason` (the Running now row reads
+  `until a running agent ends (on battery, 1 at a time)`), and goes when the task starts or
   the limit lifts (see [Wait reasons](REFERENCE.md#wait-reasons-wait_reason)).
 - **Unknown state.** mill reads the power source from `pmset` on macOS and from the power supplies in
   `/sys/class/power_supply` on Linux. When it cannot read the state (a `pmset` that fails, or a supply file

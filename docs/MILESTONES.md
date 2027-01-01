@@ -513,7 +513,7 @@ step deletes the inline code it replaces**; no step leaves the old path as a fal
    classes, priority (CQ4) and start checks (CQ5), with one kind moved: the gate (CQ6). Task
    gates, keeper gates and combined probes become `gate <commit>` commands; the combined check
    holds no claims while its probes wait.
-2. **The queue is visible.** The TUI dashboard gets a Running now pane to the right of the
+2. **The queue is visible (done).** The TUI dashboard gets a Running now pane to the right of the
    Tasks tree (the two panes split the width by how wide their rows are: each gets at least 30
    columns, and a short or empty Running now takes little room; below Tasks when the terminal is
    narrow). It
