@@ -895,6 +895,30 @@ in `hook_env`. A 403 fails with `re-running CI failed: give the token Actions: R
 and without that permission every pass retries and fails the same way. Having neither a failed nor a cancelled run of `head_sha` is
 an error.
 
+**The rerun event for the base branch.** `rerun` is also sent to re-run the failed CI of the base
+branch's head. The document then has the fields of [the base-status event](#the-base-status-event) with
+`event` `rerun`: `head_sha` is the base head, `base_branch` and `repo_base_branch` are the configured
+`base_branch`, `remote` and `remote_url` are set, and `review_branch`, `goal_id` and `task_id` are empty.
+A hook that finds the CI runs by `head_sha`, as the bundled GitHub hook does, needs no change.
+
+- **When it is sent:** at the first reading of a base head that is red and has no pending check. A head is
+  re-run at most once after a successful request; a new base head starts over. Without a `status` hook it
+  is not sent.
+- **Exit status:** as above, only the exit status counts. Exit 0 records a `base-rerun` event with the failing
+  checks and their URLs. A failure records nothing, is printed once per head as `base branch <branch> at
+  <sha>: the failed CI was not re-run: <reason>; it is tried again in the next pass`, and is tried again at
+  the next reading.
+- **When the re-run has finished:** the `url` of a failing check in the `base-status` answer tells. A re-run
+  check must have a new URL (on GitHub the new job has one). While every failing check has a URL that the
+  `base-rerun` event recorded, or none, the reading may still be the first failure and mill waits. Once no
+  check is pending and a failing check has a URL that is not among the recorded ones, the re-run has failed.
+  A hook that reports the same URL for every run of a check, or no `url`, never gets past this step.
+- **What follows:** mill compares the tests (package and name) that the checks with a new URL name with those
+  of the first run. For the tests in both it drafts one fix goal, or reuses the open goal that fixes them
+  already; when none is in both it drafts nothing and prints why. Either way it records one
+  `base-rerun-failed` event, and nothing more happens at that head. The `flaky-fix-drafted` and
+  `flaky-fix-auto-approved` events of such a goal have an empty `for_task`, because no task is blocked.
+
 <a id="the-base-status-event"></a>
 **The base-status event.** The keeper's base watch (see [Base branch CI](GUIDE.md#keeping-branches-mergeable-mill-keep) in the GUIDE) asks the status hook for the CI of the remote base branch's head. Only the status hook answers it, so without a `status` hook the base is not watched. `MILL_HOOK_EVENT` is `base-status`, and the stdin is a `mill/hook@1` document with these fields:
 
@@ -2320,9 +2344,11 @@ those of `internal/store/eventkinds.go`):
 - `loop-dependency-added` (scope `task`): mill made a looping task depend on the task that owns its
   files, once per task. Its data: `dependency` (the task id) and `files` (the failing files it owns).
 - `flaky-fix-drafted` (scope `goal`): mill drafted the goal that fixes the flaky tests of a task. Its
-  data: `for_task` (the blocked task) and `plan_sha256` (the hash of the stored plan).
+  data: `for_task` (the blocked task; empty when the goal fixes a failure of the base branch's CI) and
+  `plan_sha256` (the hash of the stored plan).
 - `flaky-fix-auto-approved` (scope `goal`): mill approved that draft itself (see
-  `auto_approve_flaky_fix` in [CONFIG.md](CONFIG.md)). Its data: `for_task`.
+  `auto_approve_flaky_fix` in [CONFIG.md](CONFIG.md)). Its data: `for_task` (empty for a base
+  branch failure, as above).
 - `flaky-fix-folded` (scope `goal`): a later flaky failure with the same cause (the same package and call path,
   or the same test file, as the open fix goal's tasks) was added to that open goal instead of drafting another.
   Its data: `task` (the goal's task it was added to), `test`, `package`, `test_file`, `call_path` and `log` (the
