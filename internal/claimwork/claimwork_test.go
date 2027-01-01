@@ -26,6 +26,7 @@ func TestMain(m *testing.M) {
 	if err := testenv.DisableLoadWait(); err != nil {
 		panic(err)
 	}
+	storetest.UseTemplate()
 	os.Exit(m.Run())
 }
 
