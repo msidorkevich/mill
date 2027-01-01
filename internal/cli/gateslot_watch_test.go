@@ -50,7 +50,7 @@ func TestGateSlotWatchShowsTaskWaitingForGate(t *testing.T) {
 	r := startRun(t, root, g)
 
 	// Both agents ran and queued their gates as gate commands: one runs in the only gate slot
-	// at its barrier, the other is queued, and both tasks wait in phase gate-wait.
+	// at its barrier, the other is queued, and both tasks are stored in phase gate-wait.
 	var holder, waiter string
 	waitSched(t, r, "one gate command running and the other queued, both tasks waiting for their gates", func() bool {
 		for _, id := range []string{"g1/a", "g1/b"} {
@@ -81,8 +81,8 @@ func TestGateSlotWatchShowsTaskWaitingForGate(t *testing.T) {
 	if row := gateSlotPipelineRow(w.stdout, waiter); !strings.Contains(row, "waiting for gate") || !strings.HasSuffix(strings.TrimSpace(row), " -") {
 		t.Errorf("watch row of %s = %q, want stage `waiting for gate` and no detail:\n%s", waiter, row, w.stdout)
 	}
-	if row := gateSlotPipelineRow(w.stdout, holder); !strings.Contains(row, "waiting for gate") {
-		t.Errorf("watch row of %s = %q, want stage `waiting for gate` while its gate command runs:\n%s", holder, row, w.stdout)
+	if row := gateSlotPipelineRow(w.stdout, holder); strings.Contains(row, "waiting for gate") || !strings.Contains(row, "  gate  ") {
+		t.Errorf("watch row of %s = %q, want stage `gate` while its gate command runs:\n%s", holder, row, w.stdout)
 	}
 
 	g.release(t, "gate")

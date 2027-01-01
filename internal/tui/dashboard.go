@@ -15,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/planview"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/waits"
 )
 
 // The dashboard's panes, in focus order.
@@ -56,6 +57,7 @@ type tasksPane struct {
 	snap  snapshot
 	goal  string
 	tasks map[string]goalTask // by full id
+	gates map[string]string   // the state of each task's latest gate command (waits.GateStates)
 	rows  []graph.Row         // Row.ID is the full task id
 	err   error
 	// combined is set when the pane shows the combined check row above the task rows; cursor
@@ -115,11 +117,12 @@ func (p *tasksPane) set(snap snapshot, goal string) {
 	p.snap, p.goal = snap, goal
 	p.combined = snap.Combined.shownFor(goal)
 	p.tasks = map[string]goalTask{}
+	p.gates = waits.GateStates(snap.Commands)
 	var gr graph.Graph
 	for _, t := range snap.Tasks[goal] {
 		p.tasks[t.ID] = t
 		_, l := store.SplitTaskID(t.ID)
-		gr.Nodes = append(gr.Nodes, graph.Node{ID: t.ID, Label: l, Status: t.Status, Phase: t.Phase})
+		gr.Nodes = append(gr.Nodes, graph.Node{ID: t.ID, Label: l, Status: t.Status, Phase: waits.GatePhase(t.Phase, p.gates[t.ID])})
 		for _, d := range t.Deps {
 			gr.Edges = append(gr.Edges, graph.Edge{From: t.ID, To: d})
 		}
@@ -270,7 +273,7 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 	for _, r := range p.rows {
 		status[r.Label] = r.Status
 	}
-	acts := activities(p.paths, p.snap.Running, p.snap.Stages, p.snap.Claims, func(id string) string { return p.tasks[id].Reason })
+	acts := activities(p.paths, p.snap.Running, gateStages(p.snap.Stages, p.gates), p.snap.Claims, func(id string) string { return p.tasks[id].Reason })
 	anc, desc := p.related()
 	var rows []string
 	cursorRow := 0 // the last line of the selected task; waits-for lists may wrap
