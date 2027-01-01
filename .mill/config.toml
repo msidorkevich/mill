@@ -6,8 +6,8 @@ gate_max_load = 0         # off: the macOS load average overstates CPU use
 
 base_branch = "master"
 remote = "origin"
-max_parallel = 4          # tasks running at the same time: agents mostly wait on the API (agent-dev, 8 cores)
-max_parallel_gates = 2    # gates at the same time: 4 gates on 8 cores timed out (20m) under load; 1 kept finished tasks waiting (finding 235)
+max_parallel = 4          # tasks running at the same time: agents mostly wait on the API (agent-dev, 14 cores)
+max_parallel_gates = 2    # gates at the same time: 4 gates on 8 cores timed out (20m) under load; one gate can fill all 14 cores; 1 kept finished tasks waiting (finding 235)
 max_attempts = 3          # implement attempts per task before it is blocked
 
 worktree_root = ""        # where task worktrees live; "" = ~/.cache/mill/worktrees
