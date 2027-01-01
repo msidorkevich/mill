@@ -131,7 +131,8 @@ func TestFreshDatabaseIsNotBackedUp(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	var log bytes.Buffer
-	s, err := Open(ctx, filepath.Join(dir, "mill.db"), Options{Now: func() time.Time { return fixed }, Log: &log})
+	s, err := Open(ctx, filepath.Join(dir, "mill.db"), Options{Now: func() time.Time { return fixed }, Log: &log,
+		migrations: migrations[:LatestVersion]})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

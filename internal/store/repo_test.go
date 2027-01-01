@@ -68,7 +68,13 @@ func repoColAssertColumns(t *testing.T, s *Store) {
 
 func TestRepoColumnsOnNewDatabase(t *testing.T) {
 	t.Parallel()
-	s := repoColOpen(t, filepath.Join(t.TempDir(), "mill.db"), repoColA)
+	// The explicit migrations list keeps Open from starting from the test template.
+	s, err := Open(context.Background(), filepath.Join(t.TempDir(), "mill.db"),
+		Options{Now: func() time.Time { return fixed }, Repo: repoColA, migrations: migrations[:LatestVersion]})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
 	repoColAssertColumns(t, s)
 }
 

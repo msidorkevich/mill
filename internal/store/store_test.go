@@ -21,10 +21,22 @@ func open(t *testing.T, path string) *Store {
 	return s
 }
 
+// openMigrated is open for tests about what migrating a fresh database creates: the explicit
+// migrations list keeps Open from starting from the test template.
+func openMigrated(t *testing.T, path string) *Store {
+	t.Helper()
+	s, err := openWith(context.Background(), path, migrations[:LatestVersion])
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
 func TestOpenCreatesSchemaInWALMode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s := open(t, filepath.Join(t.TempDir(), "mill.db"))
+	s := openMigrated(t, filepath.Join(t.TempDir(), "mill.db"))
 
 	v, err := s.SchemaVersion(ctx)
 	if err != nil || v != LatestVersion {

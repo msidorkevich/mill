@@ -58,7 +58,7 @@ func TestKeeperWatchMigrationAddsTable(t *testing.T) {
 	if LatestVersion < 22 || !strings.Contains(migrations[21].SQL, "CREATE TABLE keeper_watches") {
 		t.Fatalf("LatestVersion = %d; want migration 22 to create keeper_watches", LatestVersion)
 	}
-	s := tkwOpen(t, "", nil)
+	s := openMigrated(t, filepath.Join(t.TempDir(), "mill.db"))
 	var n int
 	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'keeper_watches'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("keeper_watches table count = %d, %v; want 1", n, err)

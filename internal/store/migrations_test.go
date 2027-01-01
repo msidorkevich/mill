@@ -51,7 +51,7 @@ func TestMigrationsDeclareAdditiveFlag(t *testing.T) {
 
 func TestMigrationRecordsMinimumReaderVersion(t *testing.T) {
 	t.Parallel()
-	s := newStore(t)
+	s := openMigrated(t, filepath.Join(t.TempDir(), "mill.db"))
 	version, minReader := readMinReader(t, s)
 	if version != LatestVersion || minReader != minReaderVersion(migrations[:LatestVersion]) || minReader < 3 {
 		t.Fatalf("schema_min_reader = (%d, %d), want (%d, %d)",
@@ -183,7 +183,7 @@ func TestMigrationAddsGateSlotHolderColumnsWithoutRaisingMinimumReader(t *testin
 	if len(migrations) < 15 || !migrations[14].Additive {
 		t.Fatalf("migration 15 missing or not additive")
 	}
-	s := newStore(t)
+	s := openMigrated(t, filepath.Join(t.TempDir(), "mill.db"))
 	for _, col := range []string{"executable", "command"} {
 		var n int
 		if err := s.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('gate_slots') WHERE name = ?`, col).Scan(&n); err != nil {

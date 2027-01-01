@@ -136,7 +136,7 @@ func TestTwoStoresMigrateOutdatedDatabaseOnce(t *testing.T) {
 func TestOpenCurrentDatabaseTakesNoBackup(t *testing.T) {
 	ctx := testenv.HangContext(t)
 	path := filepath.Join(t.TempDir(), "mill.db")
-	s, err := Open(ctx, path, Options{})
+	s, err := Open(ctx, path, Options{migrations: migrations[:LatestVersion]})
 	if err != nil {
 		t.Fatalf("create the database: %v", err)
 	}

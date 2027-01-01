@@ -53,7 +53,7 @@ func assertEventsKindIndex(t *testing.T, s *Store) {
 
 func TestFreshStoreHasEventsKindIndex(t *testing.T) {
 	t.Parallel()
-	assertEventsKindIndex(t, newStore(t))
+	assertEventsKindIndex(t, openMigrated(t, filepath.Join(t.TempDir(), "mill.db")))
 }
 
 func TestMigrationAddsEventsKindIndexToPreviousSchema(t *testing.T) {

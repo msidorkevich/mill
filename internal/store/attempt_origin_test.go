@@ -37,7 +37,7 @@ func originExec(t *testing.T, s *Store, query string, args ...any) {
 
 func TestStartAttemptRecordsRunOrigin(t *testing.T) {
 	t.Parallel()
-	s := newStore(t)
+	s := openMigrated(t, filepath.Join(t.TempDir(), "mill.db"))
 	originNewTask(t, s, "t1")
 	var n int
 	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM pragma_table_info('attempts') WHERE name = 'origin'`).Scan(&n); err != nil || n != 1 {
