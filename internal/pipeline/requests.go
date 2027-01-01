@@ -24,7 +24,8 @@ var ciSupersedingEvents = []string{RestackedDependentEvent, "task-rebased", "tas
 // first, followed by the verifier findings of the most recent failed verdict, with exact
 // duplicates collapsed. A later failed verdict replaces the verifier findings of an earlier
 // one and a later passing verdict clears them; findings the verdict left to other tasks (its
-// verifier-out-of-scope event) are not requests of this task. A ci request recorded before a
+// verifier-out-of-scope event) are not requests of this task, and neither are its
+// non-blocking findings. A ci request recorded before a
 // later task-restacked, task-rebased or task-published event of the task is dropped: CI
 // tested a commit the task has since moved on from.
 //
@@ -103,7 +104,7 @@ func ScopeRequests(ctx context.Context, s *store.Store, taskID string) ([]prompt
 				continue
 			}
 			for _, f := range d.Verdict.Findings {
-				if f.Source == "verifier" {
+				if f.Source == "verifier" && !f.NonBlocking {
 					verifier = append(verifier, f)
 				}
 			}
