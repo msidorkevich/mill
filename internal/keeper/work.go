@@ -128,10 +128,13 @@ func (k *keeper) activeGate(ctx context.Context, id, head string) (store.Command
 }
 
 // regateAtHead reports whether a pass with QueueWork leaves task id at head to endedGates: a
-// keeper re-gate (a gate command of priority gateCmdPriority) at head is queued or running, or
-// is the latest one that ended. With restack_gate = "local", a head that moved past its last
-// gate (gate) is left to endedGates too: its re-gate may not be queued yet (a sync queues it
-// in a deferred step, a keeper restack once its parent settles), and endedGates queues it.
+// gate command at head is queued or running, or head has not passed a gate yet (gate is the
+// last head that did) and the latest gate command that ended is a keeper re-gate (priority
+// gateCmdPriority) at head. Once head is gated, an ended command no longer matters: endedGates
+// does nothing for one that was skipped, say, so waiting for it would never end. With
+// restack_gate = "local", a head that moved past its last gate is left to endedGates too: its
+// re-gate may not be queued yet (a sync queues it in a deferred step, a keeper restack once
+// its parent settles), and endedGates queues it.
 func (k *keeper) regateAtHead(ctx context.Context, id, head, gate string) (bool, error) {
 	if !k.QueueWork || head == "" {
 		return false, nil
@@ -145,6 +148,9 @@ func (k *keeper) regateAtHead(ctx context.Context, id, head, gate string) (bool,
 	}
 	if active.ID != 0 {
 		return true, nil
+	}
+	if gate == head {
+		return false, nil
 	}
 	last, ok, err := k.Store.LatestFinishedCommand(ctx, store.CommandGate, id)
 	if err != nil {
