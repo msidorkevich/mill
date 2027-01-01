@@ -3,8 +3,10 @@ package keeper
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
+	"github.com/msidorkevich/mill/internal/baserepair"
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
@@ -19,8 +21,9 @@ type baseWatchKey struct{ root, head string }
 
 // RefreshBase fetches the configured remote and records the base CI state of the current remote
 // base head, without a goal pass: the same read a pass makes at its end (the status hook, then
-// RecordBaseCI; a hook failure is logged once per head and changes nothing). Without a status
-// hook it does nothing and returns nil. A failed fetch is an error.
+// RecordBaseCI; a hook failure is logged once per head and changes nothing), and for a red head
+// the same re-run decision (baserepair.Act). Without a status hook it does nothing and returns
+// nil. A failed fetch is an error.
 func RefreshBase(ctx context.Context, o Options) error {
 	if o.Cfg.Status == "" {
 		return nil
@@ -37,6 +40,8 @@ func RefreshBase(ctx context.Context, o Options) error {
 // status hook and records it as the base CI state: red with the failing checks, their parsed
 // tests and the run URL, green, or pending. It skips a head whose stored state is final (green);
 // red and pending are never final, so they are read again at each pass.
+// A recorded red state is then handed to baserepair.Act, which asks the status hook to re-run
+// the failed CI and drafts the fix goal of a test that fails again; its error is returned.
 // A hook error is logged once per head and changes nothing. Without a status hook it does nothing.
 func (k *keeper) watchBase(ctx context.Context) error {
 	if k.Cfg.Status == "" {
@@ -68,6 +73,7 @@ func (k *keeper) watchBase(ctx context.Context) error {
 		return nil
 	}
 	b := store.BaseCI{Branch: k.Cfg.BaseBranch, HeadSHA: head, RunURL: st.URL}
+	pending := slices.ContainsFunc(st.Checks, func(c hook.StatusCheck) bool { return c.State == "pending" })
 	switch st.State {
 	case "failure":
 		b.State = store.BaseCIRed
@@ -93,5 +99,8 @@ func (k *keeper) watchBase(ctx context.Context) error {
 	if _, err := k.Store.RecordBaseCI(ctx, root, b); err != nil {
 		return err
 	}
-	return nil
+	if b.State != store.BaseCIRed {
+		return nil
+	}
+	return baserepair.Act(ctx, baserepair.Options{Store: k.Store, Cfg: k.Cfg, Root: root, Out: k.Out, Stderr: k.Stderr, Now: k.Now}, b, pending)
 }

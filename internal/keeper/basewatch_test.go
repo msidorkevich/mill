@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,13 +14,15 @@ import (
 )
 
 // bwSetup returns a keeper over a repo whose status hook prints the contents of the returned
-// status file and appends a line to the returned calls file on each run.
+// status file and appends a line to the returned calls file on each base-status run. A rerun
+// event is answered with exit 0 and appends a line to the calls file plus ".rerun".
 func bwSetup(t *testing.T) (k *keeper, e *env, status, calls string, stderr *bytes.Buffer) {
 	t.Helper()
 	e = setup(t, "true", nil)
 	dir := t.TempDir()
 	status, calls = filepath.Join(dir, "status"), filepath.Join(dir, "calls")
-	e.o.Cfg.Status = `echo x >> '` + calls + `'; cat '` + status + `' || exit 4`
+	e.o.Cfg.Status = `if [ "$MILL_HOOK_EVENT" = rerun ]; then echo x >> '` + calls + `.rerun'; exit 0; fi; ` +
+		`echo x >> '` + calls + `'; cat '` + status + `' || exit 4`
 	stderr = &bytes.Buffer{}
 	e.o.Stderr = stderr
 	return &keeper{Options: e.o, upstream: "origin/main"}, e, status, calls, stderr
@@ -248,5 +251,122 @@ func TestRefreshBaseFetchFailureNamesRemoteAndNextStep(t *testing.T) {
 	err := RefreshBase(context.Background(), e.o)
 	if err == nil || !strings.Contains(err.Error(), "origin") || !strings.Contains(err.Error(), "main") || !strings.Contains(err.Error(), "run it again") {
 		t.Fatalf("err = %v, want one naming the remote and branch and what to do", err)
+	}
+}
+
+// kbrRed is a red status whose failing check has the URL of job and fails TestX, plus the
+// given further checks.
+func kbrRed(job string, more ...string) string {
+	checks := append([]string{`{"name":"test","state":"failure","url":"https://ci.test/job/` + job +
+		`","summary":"x","log":"--- FAIL: TestX (0.00s)\nFAIL\texample.com/p\t0.1s\n"}`}, more...)
+	return `{"schema":"mill/status@1","state":"failure","url":"https://ci.test/run/1","checks":[` + strings.Join(checks, ",") + `]}`
+}
+
+func kbrWatch(t *testing.T, k *keeper, status, doc string) {
+	t.Helper()
+	bwWrite(t, status, doc)
+	if err := k.watchBase(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func kbrGoals(t *testing.T, s *store.Store) []store.Goal {
+	t.Helper()
+	goals, err := s.ListGoals(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(goals, func(g store.Goal) bool { return g.ID == "g1" })
+}
+
+// kbrWantReruns checks how often the hook got the rerun event and how often it was recorded.
+func kbrWantReruns(t *testing.T, k *keeper, calls string, want int) {
+	t.Helper()
+	if n := bwCalls(t, calls+".rerun"); n != want {
+		t.Fatalf("rerun hook runs = %d, want %d", n, want)
+	}
+	if n := bwKinds(t, k.Store, "base-rerun"); n != want {
+		t.Fatalf("base-rerun events = %d, want %d", n, want)
+	}
+}
+
+func TestWatchBaseAsksForOneRerunOfARedHead(t *testing.T) {
+	k, _, status, calls, _ := bwSetup(t)
+	kbrWatch(t, k, status, kbrRed("1"))
+	kbrWatch(t, k, status, kbrRed("1"))
+	kbrWantReruns(t, k, calls, 1)
+	if goals := kbrGoals(t, k.Store); len(goals) != 0 {
+		t.Fatalf("goals = %+v, want none before the re-run failed", goals)
+	}
+}
+
+func TestWatchBaseWaitsForPendingChecksBeforeTheRerun(t *testing.T) {
+	k, _, status, calls, _ := bwSetup(t)
+	kbrWatch(t, k, status, kbrRed("1", `{"name":"e2e","state":"pending","summary":"running"}`))
+	kbrWantReruns(t, k, calls, 0)
+	kbrWatch(t, k, status, kbrRed("1"))
+	kbrWantReruns(t, k, calls, 1)
+}
+
+func TestWatchBaseDraftsOneFixGoalWhenTheRerunFailsTheSameTest(t *testing.T) {
+	k, _, status, calls, _ := bwSetup(t)
+	k.Cfg.AutoApproveFlakyFix = false
+	kbrWatch(t, k, status, kbrRed("1"))
+	kbrWatch(t, k, status, kbrRed("2"))
+	kbrWatch(t, k, status, kbrRed("2"))
+	kbrWantReruns(t, k, calls, 1)
+	goals := kbrGoals(t, k.Store)
+	if len(goals) != 1 || goals[0].Status != store.GoalDraft {
+		t.Fatalf("goals = %+v, want one draft fix goal", goals)
+	}
+}
+
+func TestWatchBaseGreenAfterRerunDraftsNoGoal(t *testing.T) {
+	k, _, status, _, _ := bwSetup(t)
+	kbrWatch(t, k, status, kbrRed("1"))
+	kbrWatch(t, k, status, bwGreen)
+	if n := bwKinds(t, k.Store, "base-green"); n != 1 {
+		t.Fatalf("base-green events = %d, want 1", n)
+	}
+	if goals := kbrGoals(t, k.Store); len(goals) != 0 {
+		t.Fatalf("goals = %+v, want none", goals)
+	}
+}
+
+func TestRefreshBaseAsksForTheRerunOfARedHead(t *testing.T) {
+	k, e, status, calls, _ := bwSetup(t)
+	bwWrite(t, status, kbrRed("1"))
+	if err := RefreshBase(context.Background(), e.o); err != nil {
+		t.Fatal(err)
+	}
+	kbrWantReruns(t, k, calls, 1)
+}
+
+func TestPassWatchesBaseRedStillMarksGreenPRReady(t *testing.T) {
+	r := readySetup(t)
+	r.publishA(t, store.TaskCIGreen)
+	status := filepath.Join(t.TempDir(), "status")
+	bwWrite(t, status, kbrRed("1"))
+	rerun := status + ".rerun"
+	r.o.Cfg.Status = `case "$MILL_HOOK_EVENT" in ` +
+		`base-status) cat '` + status + `';; ` +
+		`rerun) echo x >> '` + rerun + `';; ` +
+		`ready) echo ready >> '` + r.records + `';; ` +
+		`*) echo '` + bwGreen + `';; esac`
+	res := r.pass(t)
+	if res.BaseWatchError != "" {
+		t.Fatalf("BaseWatchError = %q; want none", res.BaseWatchError)
+	}
+	if b := bwState(t, &keeper{Options: r.o}); b.State != store.BaseCIRed {
+		t.Fatalf("base CI = %+v, want red", b)
+	}
+	if n := bwCalls(t, rerun); n != 1 {
+		t.Fatalf("rerun hook runs = %d, want 1", n)
+	}
+	if len(res.ReadyHooks) != 1 || !res.ReadyHooks[0].OK || res.ReadyHooks[0].TaskID != taskID {
+		t.Fatalf("ready hooks = %+v, want %s marked ready\n%s", res.ReadyHooks, taskID, r.out)
+	}
+	if n := r.markedReady(t, taskID); n != 1 {
+		t.Fatalf("marked-ready events = %d, want 1", n)
 	}
 }
