@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -36,5 +37,7 @@ func TestMain(m *testing.M) {
 	if err := testenv.DisableLoadWait(); err != nil {
 		panic(err)
 	}
+	// The database `mill init` creates in a test is a copy of one migrated database.
+	storetest.UseTemplate()
 	os.Exit(m.Run())
 }

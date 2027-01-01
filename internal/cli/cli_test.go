@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/sysload"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 type result struct {
@@ -47,20 +49,62 @@ func fakeGetenv(vars map[string]string) func(string) string {
 	return func(k string) string { return vars[k] }
 }
 
-func gitRepo(t *testing.T) string {
+// The git repositories the helpers below copy. They hold no commits and no `mill init`
+// output, so repository ids, configs and commit hashes stay per test.
+var (
+	cliTmplPlain      = cliTmplNew("repo")
+	cliTmplMain       = cliTmplNew("repo", "--initial-branch=main")
+	cliTmplBarePlain  = cliTmplNew("remote.git", "--bare")
+	cliTmplBareAtMain = cliTmplNew("remote.git", "--bare", "--initial-branch=main")
+)
+
+// cliTmplRepo is a template of the one repository `git init` makes in the directory name.
+type cliTmplRepo struct {
+	name     string
+	template *testenv.RepoTemplate
+}
+
+func cliTmplNew(name string, initArgs ...string) cliTmplRepo {
+	return cliTmplRepo{name: name, template: testenv.NewRepoTemplate(func(dir string) error {
+		args := append([]string{"init", "-q"}, initArgs...)
+		if out, err := exec.Command(gitx.Bin(), append(args, filepath.Join(dir, name))...).CombinedOutput(); err != nil {
+			return fmt.Errorf("git init: %w: %s", err, out)
+		}
+		return nil
+	})}
+}
+
+// copy returns the symlink-resolved path of the test's own copy of the repository.
+func (r cliTmplRepo) copy(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
-	dir := t.TempDir()
-	if out, err := exec.Command(gitx.Bin(), "init", "-q", dir).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, out)
-	}
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resolved
+	return filepath.Join(r.template.Copy(t), r.name)
+}
+
+// gitRepo returns a new repository without commits, on git's default branch.
+func gitRepo(t *testing.T) string {
+	t.Helper()
+	return cliTmplPlain.copy(t)
+}
+
+// cliTmplRepoOnMain is gitRepo with main as the unborn branch.
+func cliTmplRepoOnMain(t *testing.T) string {
+	t.Helper()
+	return cliTmplMain.copy(t)
+}
+
+// cliTmplBare returns a new empty bare repository whose HEAD is git's default branch.
+func cliTmplBare(t *testing.T) string {
+	t.Helper()
+	return cliTmplBarePlain.copy(t)
+}
+
+// cliTmplBareOnMain returns a new empty bare repository whose HEAD is main.
+func cliTmplBareOnMain(t *testing.T) string {
+	t.Helper()
+	return cliTmplBareAtMain.copy(t)
 }
 
 // fakeGitBin is the git binary tools() tells doctor mill runs.

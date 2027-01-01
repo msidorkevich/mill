@@ -66,11 +66,8 @@ func goalRepo(t *testing.T, script, extraCfg string) string {
 	if !strings.Contains(extraCfg, "publish =") {
 		extraCfg = "publish = \"manual\"\n" + extraCfg
 	}
-	root := gitRepo(t)
+	root := cliTmplRepoOnMain(t)
 	ctx := context.Background()
-	if _, err := gitx.Run(ctx, root, "checkout", "-q", "-b", "main"); err != nil {
-		t.Fatal(err)
-	}
 	if r := run(t, root, nil, "init"); r.code != ExitOK {
 		t.Fatalf("init: %+v", r)
 	}

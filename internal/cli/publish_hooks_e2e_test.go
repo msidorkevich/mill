@@ -39,10 +39,8 @@ func hooksStackRepo(t *testing.T) (root, bare, dir string) {
 		`echo "$(f event) $(f task_id) $(f base_branch) $(f previous_base)" >> '` + log + `'; ` +
 		`if [ -f '` + dir + `'/fail-"$MILL_HOOK_EVENT" ]; then echo boom; exit 4; fi`
 
-	bare = filepath.Join(t.TempDir(), "remote.git")
-	gitC(t, t.TempDir(), "init", "-q", "--bare", "--initial-branch=main", bare)
-	seed := gitRepo(t)
-	gitC(t, seed, "checkout", "-q", "-b", "main")
+	bare = cliTmplBareOnMain(t)
+	seed := cliTmplRepoOnMain(t)
 	gitC(t, seed, "commit", "-q", "--allow-empty", "-m", "initial")
 	gitC(t, seed, "remote", "add", "origin", bare)
 	gitC(t, seed, "push", "-q", "origin", "main")

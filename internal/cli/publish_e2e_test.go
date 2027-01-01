@@ -35,10 +35,8 @@ const e2ePlan = `{
 // the e2e plan approved as g1.
 func e2eRepo(t *testing.T) (root, bare string) {
 	t.Helper()
-	bare = filepath.Join(t.TempDir(), "remote.git")
-	gitC(t, t.TempDir(), "init", "-q", "--bare", "--initial-branch=main", bare)
-	seed := gitRepo(t)
-	gitC(t, seed, "checkout", "-q", "-b", "main")
+	bare = cliTmplBareOnMain(t)
+	seed := cliTmplRepoOnMain(t)
 	gitC(t, seed, "commit", "-q", "--allow-empty", "-m", "initial")
 	gitC(t, seed, "remote", "add", "origin", bare)
 	gitC(t, seed, "push", "-q", "origin", "main")

@@ -159,11 +159,8 @@ const onEventScript = `{"tasks": {
 // once more after writing the config, so on_event delivery starts before anything is planned.
 func onEventRepo(t *testing.T, script, extraCfg string) string {
 	t.Helper()
-	root := gitRepo(t)
+	root := cliTmplRepoOnMain(t)
 	ctx := context.Background()
-	if _, err := gitx.Run(ctx, root, "checkout", "-q", "-b", "main"); err != nil {
-		t.Fatal(err)
-	}
 	if r := run(t, root, nil, "init"); r.code != ExitOK {
 		t.Fatalf("init: %+v", r)
 	}
@@ -335,11 +332,8 @@ func schedRepo(t *testing.T, script string, maxParallel int) string {
 // schedRepoCfg is schedRepo with the parallelism settings given as config lines.
 func schedRepoCfg(t *testing.T, script, parallel string) string {
 	t.Helper()
-	root := gitRepo(t)
+	root := cliTmplRepoOnMain(t)
 	ctx := context.Background()
-	if _, err := gitx.Run(ctx, root, "checkout", "-q", "-b", "main"); err != nil {
-		t.Fatal(err)
-	}
 	if r := run(t, root, nil, "init"); r.code != ExitOK {
 		t.Fatalf("init: %+v", r)
 	}
