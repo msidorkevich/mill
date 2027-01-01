@@ -19,6 +19,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/sysload"
 	"github.com/msidorkevich/mill/internal/taskspec"
@@ -32,6 +33,7 @@ func TestMain(m *testing.M) {
 	if err := testenv.DisableLoadWait(); err != nil {
 		panic(err)
 	}
+	storetest.UseTemplate()
 	os.Exit(m.Run())
 }
 
@@ -73,19 +75,34 @@ func writeCommit(t *testing.T, dir, name, content, msg string) string {
 	return git(t, dir, "rev-parse", "HEAD")
 }
 
+// gatecmdTmpl is the repository setup starts from: main with a.txt committed.
+var gatecmdTmpl = testenv.NewRepoTemplate(func(dir string) error {
+	root := dir
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".mill/\n"), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", ".gitignore"},
+		{"add", "a.txt"},
+		{"commit", "-q", "-m", "init"},
+	} {
+		if _, err := gitx.Run(context.Background(), root,
+			append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+})
+
 func setup(t *testing.T) *env {
 	t.Helper()
 	ctx := context.Background()
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	git(t, root, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".mill/\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, root, "add", ".gitignore")
-	base := writeCommit(t, root, "a.txt", "one\n", "init")
+	root := gatecmdTmpl.Copy(t)
+	base := git(t, root, "rev-parse", "HEAD")
 
 	paths := project.PathsAt(root)
 	if err := os.MkdirAll(paths.Runs, 0o755); err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -28,6 +29,44 @@ func git(t *testing.T, dir string, args ...string) string {
 	return out
 }
 
+// publishTmpl is the repository the fixtures start from: work repository root on main with one
+// commit, pushed to the bare remote.git that is its origin.
+var publishTmpl = testenv.NewRepoTemplate(func(dir string) error {
+	root, bare := filepath.Join(dir, "root"), filepath.Join(dir, "remote.git")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, "README"), []byte("r\n"), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", "README"},
+		{"commit", "-q", "-m", "init"},
+		{"init", "-q", "--bare", bare},
+		{"remote", "add", "origin", bare},
+		{"push", "-q", "origin", "main"},
+	} {
+		if _, err := gitx.Run(context.Background(), root,
+			append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+})
+
+// publishTmplCopy returns the test's own copy of publishTmpl: the work repository, its bare
+// remote and the commit on main.
+func publishTmplCopy(t *testing.T) (root, bare, base string) {
+	t.Helper()
+	repos := publishTmpl.Copy(t)
+	root = filepath.Join(t.TempDir(), "root") // unresolved, as t.TempDir returns it
+	if err := os.Rename(filepath.Join(repos, "root"), root); err != nil {
+		t.Fatal(err)
+	}
+	return root, filepath.Join(repos, "remote.git"), git(t, root, "rev-parse", "HEAD")
+}
+
 // fixture is a repo with a bare remote and a verified single task "t1" on branch mill/t/t1.
 // finishingHookTimeout bounds the hooks of tests that expect them to finish: no loaded
 // machine reaches it, so such a hook never times out however slowly it runs.
@@ -36,18 +75,7 @@ const finishingHookTimeout = 24 * time.Hour
 func fixture(t *testing.T) (Options, string, store.Branch) {
 	t.Helper()
 	ctx := context.Background()
-	root := t.TempDir()
-	git(t, root, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(root, "README"), []byte("r\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, root, "add", "README")
-	git(t, root, "commit", "-q", "-m", "init")
-	base := git(t, root, "rev-parse", "HEAD")
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	git(t, root, "init", "-q", "--bare", bare)
-	git(t, root, "remote", "add", "origin", bare)
-	git(t, root, "push", "-q", "origin", "main")
+	root, bare, base := publishTmplCopy(t)
 
 	wt := filepath.Join(t.TempDir(), "wt")
 	git(t, root, "worktree", "add", "-q", "-b", "mill/t/t1", wt, base)

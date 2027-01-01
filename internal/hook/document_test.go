@@ -24,6 +24,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -50,20 +51,45 @@ type env struct {
 	bare string
 }
 
+// hookTmpl is the repository stack starts from: work repository root on main with one
+// commit, pushed to the bare remote.git that is its origin.
+var hookTmpl = testenv.NewRepoTemplate(func(dir string) error {
+	root, bare := filepath.Join(dir, "root"), filepath.Join(dir, "remote.git")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, "README"), []byte("README\n"), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", "README"},
+		{"commit", "-q", "-m", "init"},
+		{"init", "-q", "--bare", bare},
+		{"remote", "add", "origin", bare},
+		{"push", "-q", "origin", "main"},
+	} {
+		if _, err := gitx.Run(context.Background(), root,
+			append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+})
+
 // stack is a repo with a bare remote and goal g1 with verified task a and task b stacked on it.
 // a has a gate event, a verdict, an attempt costing $1.25 and a skip recorded under the old
 // event kind; b has a verdict and no gate event (only its recorded gate sha).
 func stack(t *testing.T) env {
 	t.Helper()
 	ctx := context.Background()
-	root := t.TempDir()
-	git(t, root, "init", "-q", "-b", "main")
-	writeCommit(t, root, "README", "init")
+	repos := hookTmpl.Copy(t)
+	root := filepath.Join(t.TempDir(), "root") // unresolved, as t.TempDir returns it
+	if err := os.Rename(filepath.Join(repos, "root"), root); err != nil {
+		t.Fatal(err)
+	}
 	base := git(t, root, "rev-parse", "HEAD")
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	git(t, root, "init", "-q", "--bare", bare)
-	git(t, root, "remote", "add", "origin", bare)
-	git(t, root, "push", "-q", "origin", "main")
+	bare := filepath.Join(repos, "remote.git")
 
 	paths := project.PathsAt(root)
 	if err := os.MkdirAll(paths.MillDir, 0o755); err != nil {

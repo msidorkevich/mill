@@ -30,6 +30,7 @@ func TestMain(m *testing.M) {
 	if err := testenv.DisableLoadWait(); err != nil {
 		panic(err)
 	}
+	storetest.UseTemplate()
 	os.Exit(m.Run())
 }
 
@@ -54,19 +55,45 @@ func writeCommit(t *testing.T, dir, name, msg string) string {
 	return git(t, dir, "rev-parse", "HEAD")
 }
 
+// mergewatchTmpl is the repository fixture starts from: work repository root on main with one
+// commit, pushed to the bare remote.git that is its origin.
+var mergewatchTmpl = testenv.NewRepoTemplate(func(dir string) error {
+	root, bare := filepath.Join(dir, "root"), filepath.Join(dir, "remote.git")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, "README"), []byte("README\n"), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", "README"},
+		{"commit", "-q", "-m", "init"},
+		{"init", "-q", "--bare", bare},
+		{"remote", "add", "origin", bare},
+		{"push", "-q", "origin", "main"},
+	} {
+		if _, err := gitx.Run(context.Background(), root,
+			append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+})
+
 // fixture is a repo with a bare remote and one published task per id: its branch mill/t/<id>
 // adds <id>.txt off main and is pushed to the remote branch review/<id>. Every claim counts as
 // alive, so a claim another claimer holds makes the task busy.
 func fixture(t *testing.T, ids ...string) (Options, string) {
 	t.Helper()
 	ctx := context.Background()
-	root := t.TempDir()
-	git(t, root, "init", "-q", "-b", "main")
-	base := writeCommit(t, root, "README", "init")
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	git(t, root, "init", "-q", "--bare", bare)
-	git(t, root, "remote", "add", "origin", bare)
-	git(t, root, "push", "-q", "origin", "main")
+	repos := mergewatchTmpl.Copy(t)
+	root := filepath.Join(t.TempDir(), "root") // unresolved, as t.TempDir returns it
+	if err := os.Rename(filepath.Join(repos, "root"), root); err != nil {
+		t.Fatal(err)
+	}
+	base := git(t, root, "rev-parse", "HEAD")
+	bare := filepath.Join(repos, "remote.git")
 
 	paths := project.PathsAt(root)
 	if err := os.MkdirAll(paths.MillDir, 0o755); err != nil {
