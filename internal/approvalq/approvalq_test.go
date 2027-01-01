@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -365,28 +366,36 @@ func TestWaitingReasonNamesWhatTheTaskWaitsFor(t *testing.T) {
 		want string
 	}{
 		{"parent must land", &publish.RefusedError{Rule: ruleParent, Parent: "g/a",
-			Msg: "task g/b is stacked on g/a, which is published; it publishes once g/a has landed"},
+			Wait: store.Wait{Kind: store.WaitParent, For: store.WaitForLand, Tasks: []string{"g/a"}},
+			Msg:  "task g/b is stacked on g/a, which is published; it publishes once g/a has landed"},
 			"publishes when g/a lands; run `mill sync` after merging it"},
 		{"parent unpublished", &publish.RefusedError{Rule: ruleParent, Parent: "g/a",
-			Msg: "task g/b is stacked on g/a, which is verified; publish it first with `mill review approve g/a`"},
+			Wait: store.Wait{Kind: store.WaitParent, For: store.WaitForPublish, Tasks: []string{"g/a"}},
+			Msg:  "task g/b is stacked on g/a, which is verified; publish it first with `mill review approve g/a`"},
 			"publishes when g/a is published"},
 		{"parent has unpublished changes", &publish.RefusedError{Rule: ruleParent, Parent: "g/a",
-			Msg: "task g/b is stacked on g/a, which has changes at 1234567 that are not published (published 7654321); publish the parent first with `mill review approve g/a`"},
+			Wait: store.Wait{Kind: store.WaitParent, For: store.WaitForPublishChanges, Tasks: []string{"g/a"}},
+			Msg:  "task g/b is stacked on g/a, which has changes at 1234567 that are not published (published 7654321); publish the parent first with `mill review approve g/a`"},
 			"publishes when g/a publishes its new changes"},
 		{"restack", &publish.RefusedError{Rule: ruleParent, Parent: "g/a", Restack: true,
-			Msg: "task g/b is stacked on g/a, but its branch mill/g/b does not hold the parent's head 1234567 (the parent moved since); run `mill sync` or `mill keep` so it is restacked"},
+			Wait: store.Wait{Kind: store.WaitParent, For: store.WaitForRestack, Tasks: []string{"g/a"}},
+			Msg:  "task g/b is stacked on g/a, but its branch mill/g/b does not hold the parent's head 1234567 (the parent moved since); run `mill sync` or `mill keep` so it is restacked"},
 			"publishes after `mill sync` or `mill keep` restacks it onto g/a"},
 		{"landed parent, branch on parent", &publish.RefusedError{Rule: ruleParent, Parent: "g/a",
-			Msg: "task g/b is stacked on g/a, which has landed, but its branch is still based on mill/g/a; run `mill sync` to move it onto main first"},
+			Wait: store.Wait{Kind: store.WaitParent, For: store.WaitForRestack, Base: "main"},
+			Msg:  "task g/b is stacked on g/a, which has landed, but its branch is still based on mill/g/a; run `mill sync` to move it onto main first"},
 			"publishes when `mill sync` moves it onto main"},
 		{"fan-in", &publish.RefusedError{Rule: ruleParent,
-			Msg: "fan-in task g/d is stacked on g/c; every other dependency must have landed first, but g/a is published, g/b is verified"},
+			Wait: store.Wait{Kind: store.WaitParent, For: store.WaitForLand, Tasks: []string{"g/a", "g/b"}},
+			Msg:  "fan-in task g/d is stacked on g/c; every other dependency must have landed first, but g/a is published, g/b is verified"},
 			"publishes when g/a, g/b land; run `mill sync` after merging them"},
 		{"fan-in with one dependency not landed", &publish.RefusedError{Rule: ruleParent,
-			Msg: "fan-in task g/d is stacked on g/c; every other dependency must have landed first, but g/a is published"},
+			Wait: store.Wait{Kind: store.WaitParent, For: store.WaitForLand, Tasks: []string{"g/a"}},
+			Msg:  "fan-in task g/d is stacked on g/c; every other dependency must have landed first, but g/a is published"},
 			"publishes when g/a lands; run `mill sync` after merging it"},
 		{"wrapped", fmt.Errorf("publish: %w", &publish.RefusedError{Rule: ruleParent, Parent: "g/a",
-			Msg: "task g/b is stacked on g/a, which is running; publish it first with `mill review approve g/a`"}),
+			Wait: store.Wait{Kind: store.WaitParent, For: store.WaitForPublish, Tasks: []string{"g/a"}},
+			Msg:  "task g/b is stacked on g/a, which is running; publish it first with `mill review approve g/a`"}),
 			"publishes when g/a is published"},
 		{"not a refusal", errors.New("boom"), "publishes when its dependencies are published or landed"},
 	}
@@ -544,16 +553,87 @@ func TestApprovalWaitingQueueRecordsReasonOnce(t *testing.T) {
 	}
 }
 
+func TestApprovalWaitingQueueRecordsTypedWait(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		aStatus string
+		want    func(a string) store.Wait
+	}{
+		{"unpublished parent", store.TaskVerified, func(a string) store.Wait {
+			return store.Wait{Kind: store.WaitParent, For: store.WaitForPublish, Tasks: []string{a}}
+		}},
+		{"move onto the base", store.TaskLanded, func(string) store.Wait {
+			return store.Wait{Kind: store.WaitParent, For: store.WaitForRestack, Base: "main"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := setup(t, "auto")
+			b, want := e.id("b"), tc.want(e.id("a"))
+			storetest.SetStatus(t, e.s, e.id("a"), tc.aStatus)
+			res := e.drain(t, b)
+			if len(res.Waiting) != 1 || !res.Waiting[0].Wait.Equal(want) || res.Waiting[0].Reason != want.Text() {
+				t.Fatalf("waiting = %+v, want b with %+v\nlog:\n%s", res.Waiting, want, e.out)
+			}
+			evs, err := e.s.TaskEvents(ctx, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, ev := range evs {
+				if ev.Kind != "task-approval-waiting" {
+					continue
+				}
+				n++
+				var d store.TaskApprovalWaitingData
+				if err := json.Unmarshal(ev.Data, &d); err != nil {
+					t.Fatal(err)
+				}
+				if d.Wait == nil || !d.Wait.Equal(want) || d.Reason != want.Text() || !slices.Equal(d.WaitsFor, want.Tasks) || d.Attempt != 1 {
+					t.Errorf("event = %s, want the wait %+v of attempt 1", ev.Data, want)
+				}
+			}
+			if n != 1 {
+				t.Errorf("%d task-approval-waiting events, want 1", n)
+			}
+		})
+	}
+}
+
+// The message alone decides nothing: a refusal without a wait has the general reason.
+func TestWaitingReasonOfRefusalWithoutWaitIsGeneral(t *testing.T) {
+	t.Parallel()
+	for _, err := range []error{
+		&publish.RefusedError{Rule: ruleParent, Parent: "g/a", Msg: "task g/b is stacked on g/a, which is verified; publish it first with `x`"},
+		&publish.RefusedError{Rule: ruleParent, Parent: "g/a", Msg: "its branch is still based on mill/g/a; run `mill sync` to move it onto main first"},
+		&publish.RefusedError{Rule: ruleParent, Msg: "every other dependency must have landed first, but g/b is verified"},
+		errors.New("boom"),
+		nil,
+	} {
+		if got, want := WaitingReason(err), "publishes when its dependencies are published or landed"; got != want {
+			t.Errorf("WaitingReason(%v) = %q, want %q", err, got, want)
+		}
+		if got := WaitsFor(err); len(got) != 0 {
+			t.Errorf("WaitsFor(%v) = %q, want none", err, got)
+		}
+		if got, ok := NeedsMove(err); ok || got != "" {
+			t.Errorf("NeedsMove(%v) = %q, %v; want none", err, got, ok)
+		}
+	}
+}
+
 func TestWaitsForListsTasksTheWaitingReasonNames(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		err  *publish.RefusedError
 		want string
 	}{
-		{&publish.RefusedError{Parent: "g/p", Msg: "task g/c is stacked on g/p, which is verified; publish it first with `x`"}, "g/p"},
-		{&publish.RefusedError{Msg: "every other dependency must have landed first, but g/b is verified, g/d is published"}, "g/b g/d"},
+		{&publish.RefusedError{Parent: "g/p", Wait: store.Wait{Kind: store.WaitParent, For: store.WaitForPublish, Tasks: []string{"g/p"}}, Msg: "task g/c is stacked on g/p, which is verified; publish it first with `x`"}, "g/p"},
+		{&publish.RefusedError{Wait: store.Wait{Kind: store.WaitParent, For: store.WaitForLand, Tasks: []string{"g/b", "g/d"}}, Msg: "every other dependency must have landed first, but g/b is verified, g/d is published"}, "g/b g/d"},
 		// "publishes when `mill sync` moves it onto main" names no task.
-		{&publish.RefusedError{Parent: "g/p", Msg: "its branch is still based on mill/g/p; run `mill sync` to move it onto main first"}, ""},
+		{&publish.RefusedError{Parent: "g/p", Wait: store.Wait{Kind: store.WaitParent, For: store.WaitForRestack, Base: "main"}, Msg: "its branch is still based on mill/g/p; run `mill sync` to move it onto main first"}, ""},
 	} {
 		if got := strings.Join(WaitsFor(c.err), " "); got != c.want {
 			t.Errorf("WaitsFor(%q) = %q, want %q", c.err.Msg, got, c.want)

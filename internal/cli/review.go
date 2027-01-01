@@ -814,14 +814,14 @@ func approveOne(ctx context.Context, env Env, s *store.Store, c store.Claimer, o
 		if conflict {
 			return approveMoving(ctx, env, s, c, o, n, err)
 		}
-		reason := approvalq.WaitingReason(err)
+		wait := approvalq.WaitOf(err)
 		if err := s.ApproveTask(ctx, id, n); err != nil {
 			return publish.Result{}, err
 		}
-		if _, err := s.RecordApprovalWaiting(ctx, id, n, reason, approvalq.WaitsFor(err)...); err != nil {
+		if _, err := s.RecordApprovalWait(ctx, id, n, wait); err != nil {
 			return publish.Result{}, fmt.Errorf("approved %s but could not record why it waits: %w; approve it again", id, err)
 		}
-		fmt.Fprintf(env.Stdout, "approved %s: queued; %s\n", id, reason)
+		fmt.Fprintf(env.Stdout, "approved %s: queued; %s\n", id, wait.Text())
 		return publish.Result{}, nil
 	}
 	if res.Empty {

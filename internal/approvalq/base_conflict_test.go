@@ -131,6 +131,10 @@ func TestDrainBaseConflictWithoutAgentSlotWaitsForLaterDrain(t *testing.T) {
 				t.Errorf("waiting reason = %q, want it to contain %q", res.Waiting[0].Reason, want)
 			}
 		}
+		want := store.Wait{Kind: store.WaitSlot, Ref: store.WaitSlotAgents, For: store.WaitForResolve}
+		if got, err := e.s.ApprovalWaits(ctx, []string{a}); err != nil || !got[a].Equal(want) || !res.Waiting[0].Wait.Equal(want) {
+			t.Errorf("recorded wait = %+v, %v, returned %+v; want %+v", got[a], err, res.Waiting[0].Wait, want)
+		}
 		dmcWantQueued(t, e, 1)
 		if got, err := e.s.ApprovalWaitingReason(ctx, a); err != nil || got != res.Waiting[0].Reason {
 			t.Errorf("recorded waiting reason = %q, %v; want %q", got, err, res.Waiting[0].Reason)
