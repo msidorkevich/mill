@@ -63,7 +63,7 @@ func runReviewList(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill review: %v\n", err)
 		return ExitError
 	}
-	_, _, s, err := openProject(ctx, env)
+	paths, cfg, s, err := openProject(ctx, env)
 	if err != nil {
 		return fail(err)
 	}
@@ -72,14 +72,22 @@ func runReviewList(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	var approved []string
+	for _, t := range tasks {
+		if t.Approved && t.Status == store.TaskVerified {
+			approved = append(approved, t.ID)
+		}
+	}
+	waiting, err := cstWaitTexts(ctx, s, approved, waitOptions(s, paths.Root, cfg, env.now))
+	if err != nil {
+		return fail(err)
+	}
 	rows := []reviewRow{}
 	for _, t := range tasks {
 		r := reviewRow{ReviewTask: t, Status: t.Status}
 		if t.Approved && t.Status == store.TaskVerified {
 			r.Status = "approved"
-			if r.Waiting, err = s.ApprovalWaitingReason(ctx, t.ID); err != nil {
-				return fail(err)
-			}
+			r.Waiting = waiting[t.ID]
 		}
 		published := ""
 		if store.IsPublished(t.Status) {
@@ -224,9 +232,11 @@ func runReviewShow(ctx context.Context, env Env, args []string) int {
 	if v.Task.Approved {
 		v.Approval = fmt.Sprintf("approved %s at attempt %d", v.Task.ApprovedAt, v.Task.ApprovedAttempt)
 		if v.Task.Status == store.TaskVerified {
-			if v.Waiting, err = s.ApprovalWaitingReason(ctx, id); err != nil {
+			waiting, err := cstWaitTexts(ctx, s, []string{id}, waitOptions(s, paths.Root, cfg, env.now))
+			if err != nil {
 				return fail(err)
 			}
+			v.Waiting = waiting[id]
 		}
 	}
 	evs, err := s.TaskEvents(ctx, id)
