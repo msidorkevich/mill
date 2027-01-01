@@ -60,7 +60,7 @@ func baseRedItem(ctx context.Context, s *store.Store, opts Options, goals []stor
 			return Item{}, false, fmt.Errorf("list the tasks of %s: %w", g.ID, err)
 		}
 		for _, t := range tasks {
-			if t.Status == store.TaskPending && strings.HasPrefix(t.WaitReason, store.BaseRedWaitPrefix) {
+			if t.Status == store.TaskPending && heldByRedBase(t, b.HeadSHA) {
 				held = append(held, t.ID)
 			}
 		}
@@ -74,4 +74,10 @@ func baseRedItem(ctx context.Context, s *store.Store, opts Options, goals []stor
 		reason = fmt.Sprintf("holds %d %s: %s", len(held), noun, strings.Join(held, ", "))
 	}
 	return Item{Kind: KindBaseRed, What: what.String(), Reason: reason, Key: KindBaseRed + ":" + b.HeadSHA}, true, nil
+}
+
+// heldByRedBase reports whether the recorded wait of t is the red base at head: a task held for
+// an older head is not held for this one.
+func heldByRedBase(t store.Task, head string) bool {
+	return t.Wait != nil && t.Wait.Kind == store.WaitBaseRed && t.Wait.Head == head
 }
