@@ -18,6 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // commandTimeout is the gate_timeout and hook_timeout of the commands the tests expect to
@@ -44,18 +45,53 @@ func writeCommit(t *testing.T, dir, name, msg string) string {
 	return git(t, dir, "rev-parse", "HEAD")
 }
 
+// syncerTmplBase is the commit of syncerTmplRepos, set when the template is built.
+var syncerTmplBase string
+
+// syncerTmplRepos is a work repository on main with a README and one commit, and its bare
+// remote origin with main pushed.
+var syncerTmplRepos = testenv.NewRepoTemplate(func(dir string) error {
+	ctx := context.Background()
+	root, bare := filepath.Join(dir, "root"), filepath.Join(dir, "remote.git")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, "README"), []byte("README\n"), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", "README"},
+		{"commit", "-q", "-m", "init"},
+		{"init", "-q", "--bare", bare},
+		{"remote", "add", "origin", bare},
+		{"push", "-q", "origin", "main"},
+	} {
+		if _, err := gitx.Run(ctx, root, append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...); err != nil {
+			return err
+		}
+	}
+	var err error
+	syncerTmplBase, err = gitx.RevParse(ctx, root, "HEAD")
+	return err
+})
+
+// syncerTmplCopy returns the test's own work repository and bare remote, copied from
+// syncerTmplRepos, in the form of t.TempDir (symlinks not resolved), and the base commit.
+func syncerTmplCopy(t *testing.T) (root, bare, base string) {
+	t.Helper()
+	dir := syncerTmplRepos.Copy(t)
+	// The copy is in one of the test's temporary directories, which are siblings.
+	plain := filepath.Join(filepath.Dir(t.TempDir()), filepath.Base(filepath.Dir(dir)), filepath.Base(dir))
+	return filepath.Join(plain, "root"), filepath.Join(plain, "remote.git"), syncerTmplBase
+}
+
 // fixture is a repo with a bare remote and one verified task per id, each on its own branch
 // mill/t/<id> off main with one commit adding <id>.txt.
 func fixture(t *testing.T, ids ...string) (Options, string) {
 	t.Helper()
 	ctx := context.Background()
-	root := t.TempDir()
-	git(t, root, "init", "-q", "-b", "main")
-	base := writeCommit(t, root, "README", "init")
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	git(t, root, "init", "-q", "--bare", bare)
-	git(t, root, "remote", "add", "origin", bare)
-	git(t, root, "push", "-q", "origin", "main")
+	root, bare, base := syncerTmplCopy(t)
 
 	paths := project.PathsAt(root)
 	if err := os.MkdirAll(paths.MillDir, 0o755); err != nil {

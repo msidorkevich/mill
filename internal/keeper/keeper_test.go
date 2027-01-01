@@ -25,6 +25,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // commandTimeout is the gate_timeout and hook_timeout of the commands the tests expect to
@@ -72,6 +73,64 @@ func writeCommit(t *testing.T, dir, name, content, msg string) string {
 	return git(t, dir, "rev-parse", "HEAD")
 }
 
+// keeperTmpl is a work repository on main with a .gitignore, shared.txt and one commit, and
+// its bare remote origin with main pushed. base is that commit, set when repos is built.
+type keeperTmpl struct {
+	repos *testenv.RepoTemplate
+	base  string
+}
+
+var (
+	keeperTmplPushed  = keeperTmplNew(false)
+	keeperTmplFetched = keeperTmplNew(true) // origin is also fetched after the push
+)
+
+func keeperTmplNew(fetch bool) *keeperTmpl {
+	k := &keeperTmpl{}
+	k.repos = testenv.NewRepoTemplate(func(dir string) error {
+		ctx := context.Background()
+		root, bare := filepath.Join(dir, "root"), filepath.Join(dir, "remote.git")
+		if err := os.Mkdir(root, 0o755); err != nil {
+			return err
+		}
+		for name, content := range map[string]string{".gitignore": ".mill/\n", "shared.txt": original} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+				return err
+			}
+		}
+		cmds := [][]string{
+			{"init", "-q", "-b", "main"},
+			{"add", ".gitignore", "shared.txt"},
+			{"commit", "-q", "-m", "init"},
+			{"init", "-q", "--bare", bare},
+			{"remote", "add", "origin", bare},
+			{"push", "-q", "origin", "main"},
+		}
+		if fetch {
+			cmds = append(cmds, []string{"fetch", "-q", "origin"})
+		}
+		for _, args := range cmds {
+			if _, err := gitx.Run(ctx, root, append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...); err != nil {
+				return err
+			}
+		}
+		var err error
+		k.base, err = gitx.RevParse(ctx, root, "HEAD")
+		return err
+	})
+	return k
+}
+
+// copy returns the test's own work repository (symlinks resolved), its own bare remote (in
+// the form of t.TempDir, not resolved) and the base commit.
+func (k *keeperTmpl) copy(t *testing.T) (root, bare, base string) {
+	t.Helper()
+	dir := k.repos.Copy(t)
+	// The copy is in one of the test's temporary directories, which are siblings.
+	plain := filepath.Join(filepath.Dir(t.TempDir()), filepath.Base(filepath.Dir(dir)), filepath.Base(dir))
+	return filepath.Join(dir, "root"), filepath.Join(plain, "remote.git"), k.base
+}
+
 // setup creates a repo with a bare remote and a goal with one verified task g1/a, whose
 // branch changes the second line of shared.txt. checkCmd is the gate.
 func setup(t *testing.T, checkCmd string, script runner.Script) *env {
@@ -86,17 +145,7 @@ func setupWith(t *testing.T, checkCmd string, script runner.Script, more ...task
 		t.Skip("git not installed")
 	}
 	ctx := context.Background()
-	root, _ := filepath.EvalSymlinks(t.TempDir())
-	git(t, root, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".mill/\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, root, "add", ".gitignore")
-	base := writeCommit(t, root, "shared.txt", original, "init")
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	git(t, root, "init", "-q", "--bare", bare)
-	git(t, root, "remote", "add", "origin", bare)
-	git(t, root, "push", "-q", "origin", "main")
+	root, bare, base := keeperTmplPushed.copy(t)
 
 	paths := project.PathsAt(root)
 	if err := os.MkdirAll(paths.Runs, 0o755); err != nil {
