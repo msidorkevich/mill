@@ -2402,8 +2402,9 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		seen = step.passes.Load()
 		return 0, false
 	}
-	// The ready tasks, and the goals with a retry request, endRun ran since goals were last watched.
-	offered, offeredRetry := map[string]bool{}, map[string]bool{}
+	// The ready tasks (with the status event each had then, see offerReady), and the goals with a
+	// retry request, endRun ran since goals were last watched.
+	offered, offeredRetry := map[string]int64{}, map[string]bool{}
 	// waiting are the lines the run last printed about its blocked goals; idle is set by an
 	// endRun that left the run waiting on them.
 	var waiting []string
@@ -2411,8 +2412,8 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	// endRun ends the run once nothing is left to keep and the running keeper pass ended. The
 	// tasks whose flaky fix landed last are retried first: no later merge check does. A goal
 	// the run takes with ready tasks (released by such a retry, or approved while it ran) is run
-	// first, but a task still ready after that is one the scheduler cannot start: it does not
-	// keep the run alive. Retry requests are treated the same. A run limited to goals then closes itself to goal requests, and runs
+	// first, but a task still ready after that with no newer status event is one the scheduler
+	// cannot start: it does not keep the run alive. Retry requests are treated the same. A run limited to goals then closes itself to goal requests, and runs
 	// those that arrived meanwhile instead of ending. stop is false when the run goes on.
 	endRun := func() (c int, stop bool) {
 		step.stop()
@@ -2433,19 +2434,23 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			clear(offeredRetry)
 			return 0, false // the pass or the retry that just ended published
 		}
+		// The blocked goals are read before the ready tasks: a task retried between the two
+		// reads is then seen by one of them, so the run does not end on it.
+		covered := rs.scope.goals()
+		if !rs.scope.limited() {
+			covered = rs.scope.acting
+		}
+		blocked, err := operatorBlockedGoals(ctx, s, covered)
+		if err != nil {
+			return failed(nil, "list the blocked goals", err), true
+		}
 		tasks, err := readyTasks(ctx, s, rs.scope, watched)
 		if err != nil {
 			return failed(nil, "list the ready tasks", err), true
 		}
-		var ready []string
-		for _, t := range tasks {
-			if offered[t.ID] {
-				continue
-			}
-			offered[t.ID] = true
-			if !slices.Contains(ready, t.GoalID) {
-				ready = append(ready, t.GoalID)
-			}
+		ready, err := offerReady(ctx, s, tasks, offered)
+		if err != nil {
+			return failed(nil, "read the status events of the ready tasks", err), true
 		}
 		retries, err := requestedRetryGoals(ctx, s, rs.scope.goals())
 		if err != nil {
@@ -2473,14 +2478,6 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		}
 		// A goal the run covers that waits for the operator keeps the run up, idle, open to goal
 		// and retry requests: it closes only once no such goal is left.
-		covered := rs.scope.goals()
-		if !rs.scope.limited() {
-			covered = rs.scope.acting
-		}
-		blocked, err := operatorBlockedGoals(ctx, s, covered)
-		if err != nil {
-			return failed(nil, "list the blocked goals", err), true
-		}
 		if len(blocked) > 0 {
 			if taken, err := rs.scope.take(ctx); err != nil {
 				return failed(nil, "take the requested goals", err), true
@@ -2650,6 +2647,34 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			return interrupted(nil)
 		}
 	}
+}
+
+// offerReady lists the goals of the tasks of ready (readyTasks) the run has not run yet: those
+// not in offered, and those with a newer status event than the one offered remembers for them
+// (a retry, a grant or a send-back records one, also when the task blocked and was put back
+// between two looks). It notes in offered the latest status event of each task it takes.
+func offerReady(ctx context.Context, s *store.Store, ready []store.Task, offered map[string]int64) ([]string, error) {
+	var goals []string
+	for _, t := range ready {
+		events, err := s.TaskEvents(ctx, t.ID)
+		if err != nil {
+			return nil, fmt.Errorf("read the events of %s: %w", t.ID, err)
+		}
+		var latest int64
+		for _, e := range events {
+			if e.Kind == "task-status" {
+				latest = e.Seq
+			}
+		}
+		if seen, ok := offered[t.ID]; ok && latest <= seen {
+			continue
+		}
+		offered[t.ID] = latest
+		if !slices.Contains(goals, t.GoalID) {
+			goals = append(goals, t.GoalID)
+		}
+	}
+	return goals, nil
 }
 
 // runWatchedGoals lists the goals watchedGoals lists that have a task in a published status or one queued
