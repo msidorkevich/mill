@@ -43,9 +43,10 @@ var VerifierSchema = json.RawMessage(`{
           "file": {"type": "string"},
           "line": {"type": "integer", "minimum": 0},
           "issue": {"type": "string"},
+          "blocking": {"type": "boolean", "description": "True when an acceptance criterion is not met or the change has a bug; false for anything else worth doing later."},
           "gate_required": {"type": "boolean", "description": "True only when the sole problem is that a change the gate needs is outside the files the task owns."}
         },
-        "required": ["file", "line", "issue"],
+        "required": ["file", "line", "issue", "blocking"],
         "additionalProperties": false
       }
     }
@@ -67,6 +68,9 @@ type Finding struct {
 	File   string `json:"file,omitempty"`
 	Line   int    `json:"line,omitempty"`
 	Issue  string `json:"issue"`
+	// NonBlocking marks a verifier finding that does not fail the verdict: it is worth doing
+	// later.
+	NonBlocking bool `json:"non_blocking,omitempty"`
 	// GateRequired marks a verifier finding about a file that is outside the task's owns
 	// but whose change the gate needs.
 	GateRequired bool `json:"gate_required,omitempty"`
@@ -88,7 +92,11 @@ func (f Finding) String() string {
 	case f.File != "":
 		loc = f.File + ": "
 	}
-	return fmt.Sprintf("[%s] %s%s", f.Source, loc, f.Issue)
+	mark := ""
+	if f.NonBlocking {
+		mark = " (non-blocking)"
+	}
+	return fmt.Sprintf("[%s] %s%s%s", f.Source, loc, f.Issue, mark)
 }
 
 // VerifierOutput is the verifier's structured result.
@@ -112,6 +120,10 @@ func ParseImplementer(raw json.RawMessage) (ImplementerOutput, error) {
 
 // ParseVerifier decodes and checks the verifier's output. A fail verdict must carry at
 // least one finding; every finding must name a file and an issue (TP4).
+//
+// The verdict is then made to agree with its findings' blocking marks. An unmarked finding
+// is blocking in a fail verdict and non-blocking in a pass verdict. A verdict is fail when
+// a finding is blocking and pass otherwise; either way it keeps its findings.
 func ParseVerifier(raw json.RawMessage) (VerifierOutput, error) {
 	var o VerifierOutput
 	if err := json.Unmarshal(raw, &o); err != nil {
@@ -128,6 +140,24 @@ func ParseVerifier(raw json.RawMessage) (VerifierOutput, error) {
 	}
 	if o.Verdict == "fail" && len(o.Findings) == 0 {
 		return o, errors.New("verifier verdict is fail but it gave no findings")
+	}
+	var marks struct {
+		Findings []struct {
+			Blocking *bool `json:"blocking"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal(raw, &marks); err != nil {
+		return o, fmt.Errorf("verifier output is not valid JSON: %w", err)
+	}
+	failed, blocking := o.Verdict == "fail", false
+	for i, m := range marks.Findings {
+		unmarked := m.Blocking == nil
+		o.Findings[i].NonBlocking = unmarked && !failed || !unmarked && !*m.Blocking
+		blocking = blocking || !o.Findings[i].NonBlocking
+	}
+	o.Verdict = "pass"
+	if blocking {
+		o.Verdict = "fail"
 	}
 	return o, nil
 }
@@ -479,15 +509,21 @@ func Verifier(in VerifierInput) string {
 		if len(in.Requests) > 0 {
 			required = "the spec, the acceptance criteria or a request made after planning require each of them (files named in a request are allowed)"
 		}
-		fmt.Fprintf(&b, "\nThese files are outside the files the task owns. Pass only if %s; otherwise fail with a finding naming the file.\n\n", required)
-		fmt.Fprintf(&b, "The one exception is a change the gate needs: the task's checks or check_cmd fail without it, as the commit messages from `git log %s..HEAD` explain. Such a change is not a reason to fail: when the file's only problem is that it is outside the files the task owns, either pass, or report it with gate_required true. Report any other problem in that file as usual, with gate_required false.\n\n", strx.ShortN(in.BaseSHA, 12))
+		fmt.Fprintf(&b, "\nThese files are outside the files the task owns. Pass only if %s; otherwise fail with a finding naming the file. A change outside the owned files that nothing requires is a blocking finding.\n\n", required)
+		fmt.Fprintf(&b, "The one exception is a change the gate needs: the task's checks or check_cmd fail without it, as the commit messages from `git log %s..HEAD` explain. Such a change is not a reason to fail: when the file's only problem is that it is outside the files the task owns, either pass, or report it with gate_required true and blocking false. Report any other problem in that file as usual, with gate_required false.\n\n", strx.ShortN(in.BaseSHA, 12))
+	}
+	unmet := "an acceptance criterion is not met"
+	if len(in.Requests) > 0 {
+		unmet = "an acceptance criterion or a request made after planning is not met"
 	}
 	b.WriteString(`## How to review
 - You may read any file in this directory for context. Do not modify anything.
 - Check each acceptance criterion against the code and the tests. A criterion without a test that proves it is not met.
 - Look for bugs, missing edge cases, and changes outside the task's scope.
+- Mark each finding blocking true or false. It is true only when ` + unmet + `, or the change has a bug. Style, naming, refactoring ideas, extra tests and similar suggestions are blocking false.
 - verdict "pass" only if every criterion is met and you found no blocking problem.
-- verdict "fail" needs at least one finding. Each finding names a file, a line (0 if the problem is a missing file or not tied to a line) and a concrete issue the implementer can fix.
+- verdict "fail" only with at least one blocking finding. Non-blocking findings are recorded as follow-ups of the goal and do not cost an attempt; report them with either verdict.
+- Each finding names a file, a line (0 if the problem is a missing file or not tied to a line) and a concrete issue the implementer can fix.
 - Give your answer as the structured output: verdict, summary, findings.
 `)
 	return b.String()
