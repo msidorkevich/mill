@@ -351,7 +351,8 @@ func (k *keeper) readyCheck(ctx context.Context, id string) (readyState, error) 
 
 // combinedWait returns why green task id, whose branch is br, waits for a combined check: it
 // shares changed paths (overlap.Shared, each side read from its merge base with the base tip)
-// with the ready branch (verified or published, gated at its head) of a task of another goal,
+// with the ready branch (verified or published, gated at its head as gatedAtHead decides) of a
+// task of another goal,
 // and no green combined check covers id and those tasks at their current heads on the current
 // base tip. A ready branch the combined check leaves out (leaveOutUnmoved: its parent landed and
 // it is not yet moved onto the base) is not counted; once moved it is counted again. It returns
@@ -422,7 +423,8 @@ func sharedFile(shared, own []string) string {
 }
 
 // otherGoalsReady returns, sorted by task id, the branches of the tasks of goals other than
-// id's, not landed, that are verified or published and gated at their heads, with their tasks.
+// id's, not landed, that are verified or published and gated at their heads (gatedAtHead), with
+// their tasks.
 func (k *keeper) otherGoalsReady(ctx context.Context, id string) ([]readyBranch, error) {
 	goalID, _ := store.SplitTaskID(id)
 	goals, err := k.Store.ListGoals(ctx)
@@ -449,7 +451,9 @@ func (k *keeper) otherGoalsReady(ctx context.Context, id string) ([]readyBranch,
 			if err != nil {
 				return nil, fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", t.ID, t.Status, err)
 			}
-			if br.Name == "" || br.HeadSHA == "" || br.GateSHA != br.HeadSHA {
+			if ok, err := gatedAtHead(ctx, k.Paths.Root, t, br); err != nil {
+				return nil, err
+			} else if !ok {
 				continue
 			}
 			out = append(out, readyBranch{task: t, br: br})

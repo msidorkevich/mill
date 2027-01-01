@@ -108,7 +108,8 @@ const (
 	noteOnBase     = "fails on base too"
 )
 
-// readyBranch is a verified or published task whose gate ran at its head.
+// readyBranch is a verified or published task whose branch is gated at its head (see
+// gatedAtHead).
 type readyBranch struct {
 	task store.Task
 	br   store.Branch
@@ -1329,7 +1330,32 @@ func (c *combined) recordPair(ctx context.Context, culprit, partner store.Task, 
 	return nil
 }
 
-// readyBranches lists the verified and published tasks whose gate ran at their head, ordered
+// gatedAtHead reports whether the branch br of task t, in the repository at root, is gated at
+// its head: its gate ran there, or t is ci-green and its published commit has the tree of the
+// head, as after a restack whose gate was deferred to CI (deferGateToCI). A tree that cannot be
+// read is an error.
+func gatedAtHead(ctx context.Context, root string, t store.Task, br store.Branch) (bool, error) {
+	if br.Name == "" || br.HeadSHA == "" {
+		return false, nil
+	}
+	if br.GateSHA == br.HeadSHA {
+		return true, nil
+	}
+	if t.Status != store.TaskCIGreen || br.PublishedSHA == "" {
+		return false, nil
+	}
+	pubTree, err := gitx.TreeOf(ctx, root, br.PublishedSHA)
+	if err != nil {
+		return false, fmt.Errorf("read the tree of the published commit %s of %s: %w; run `git fetch` and try again", strx.Short(br.PublishedSHA), t.ID, err)
+	}
+	headTree, err := gitx.TreeOf(ctx, root, br.HeadSHA)
+	if err != nil {
+		return false, fmt.Errorf("read the tree of the head %s of %s: %w; check that its branch %s still exists", strx.Short(br.HeadSHA), t.ID, err, br.Name)
+	}
+	return pubTree == headTree, nil
+}
+
+// readyBranches lists the verified and published tasks gated at their head (gatedAtHead), ordered
 // by goal and then by plan order. A non-empty o.Tasks leaves out every other task. A goal that
 // landed, or whose tasks have all ended, is skipped. One whose plan cannot be read or ordered
 // is an error when o names it or one of its tasks; otherwise its tasks are left out and it is
@@ -1390,7 +1416,9 @@ func readyBranches(ctx context.Context, o Options, badGoals map[string]bool) ([]
 			if err != nil {
 				return nil, fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", t.ID, t.Status, err)
 			}
-			if br.Name == "" || br.HeadSHA == "" || br.GateSHA != br.HeadSHA {
+			if ok, err := gatedAtHead(ctx, o.Paths.Root, t, br); err != nil {
+				return nil, err
+			} else if !ok {
 				continue
 			}
 			out = append(out, readyBranch{task: t, br: br})
