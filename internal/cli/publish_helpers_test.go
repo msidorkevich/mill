@@ -244,12 +244,37 @@ func chainPublished(t *testing.T, publish bool) (root, bare string) {
 }
 
 // forge is a clone of the bare remote on main where tests play the forge's merge button.
+// A run may be pushing to the remote meanwhile, so the clone goes through git's transport
+// (--no-local): a local clone copies the remote's object files, among them the temporary ones
+// of a push in progress, and fails when git removes one under it.
 func forge(t *testing.T, bare string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "forge")
-	gitC(t, t.TempDir(), "clone", "-q", bare, dir)
+	gitC(t, t.TempDir(), "clone", "-q", "--no-local", bare, dir)
 	gitC(t, dir, "checkout", "-q", "-B", "main", "origin/main")
 	return dir
+}
+
+func TestForgeCloneLeavesTheFilesOfAPushInProgressBehind(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	gitC(t, root, "init", "-q", "-b", "main")
+	gitC(t, root, "commit", "-q", "--allow-empty", "-m", "base")
+	bare := addRemote(t, root)
+	// What the receiving end of a push holds until it accepts or rejects the objects.
+	incoming := filepath.Join("objects", "tmp_objdir-incoming-test")
+	if err := os.MkdirAll(filepath.Join(bare, incoming), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bare, incoming, "bulk_fsync_test"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f := forge(t, bare)
+
+	if _, err := os.Stat(filepath.Join(f, ".git", incoming)); !os.IsNotExist(err) {
+		t.Errorf("the forge clone holds the push's %s (stat: %v), want it left in the remote", incoming, err)
+	}
 }
 
 func forgeCommit(t *testing.T, dir, name, body, msg string) {
