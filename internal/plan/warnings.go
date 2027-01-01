@@ -23,6 +23,8 @@ const (
 	TooBigTask WarningKind = "too-big-task"
 	// WorkflowOwner: a task owns workflow files and the forge token may not push them.
 	WorkflowOwner WarningKind = "workflow-owner"
+	// SelectedTestOwner: a task check runs a test defined in a file the task does not own.
+	SelectedTestOwner WarningKind = "selected-test-owner"
 	// DeepChain: the longest dependency chain is made deep by dependencies a task does not need.
 	DeepChain WarningKind = "deep-chain"
 )

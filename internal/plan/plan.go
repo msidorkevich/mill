@@ -367,13 +367,16 @@ type Toolchain struct {
 	// WorkflowPush says whether the forge token may push workflow files: "yes", "no" or
 	// "unknown"; empty means unknown.
 	WorkflowPush string
+	// Root is the repository root whose test files are read to find the tests a check runs;
+	// empty means that check is off.
+	Root string
 }
 
 // WarningsFor is Warnings plus a warning for every task check that matches a broad rule of
 // tc while checkCmd matches a covering rule of tc (the gate already runs it), the acceptance
 // warnings, the ParallelTestPackageWarnings, the GoldenOwnerWarnings, the
-// BrokenTestOwnerWarnings, the TooBigTaskWarnings, the WorkflowOwnerWarnings and the
-// DeepChainWarnings.
+// BrokenTestOwnerWarnings, the TooBigTaskWarnings, the WorkflowOwnerWarnings, the
+// SelectedTestOwnerWarnings and the DeepChainWarnings.
 func (p Plan) WarningsFor(checkCmd string, tc Toolchain) []string {
 	return texts(p.WarningValuesFor(checkCmd, tc))
 }
@@ -387,6 +390,7 @@ func (p Plan) WarningValuesFor(checkCmd string, tc Toolchain) []Warning {
 	out = append(out, p.BrokenTestOwnerWarningValues()...)
 	out = append(out, p.TooBigTaskWarningValues()...)
 	out = append(out, p.WorkflowOwnerWarningValues(tc)...)
+	out = append(out, p.SelectedTestOwnerWarningValues(tc)...)
 	return append(out, p.DeepChainWarningValues()...)
 }
 
