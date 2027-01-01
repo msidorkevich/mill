@@ -5350,6 +5350,48 @@ docs task ticks it and moves it into the goal's section.
 
   So in `cli` and `keeper` git is the largest cost (about 40% and 65% of CPU), well ahead of
   migrations (about 10%); `hooks` uses neither much and spends its CPU in shell scripts.
+
+  Re-measured on 2027-01-01 at dae67ee0 (after: the database template, the git repository
+  template and the advice to keep the test cache) and at 4b6966b0 (before, the commit above, in a
+  clone under `$TMPDIR`). Each run is one uncached `go test -count=1 -tags e2e` with the build
+  cache warm, timed with `/usr/bin/time` around one package's `go test`, on 12 CPUs. The two
+  `internal/cli` runs were back to back (after, then before), so they saw nearly the same load.
+
+  | | `internal/cli` before (4b6966b0) | `internal/cli` after (dae67ee0) |
+  |---|---|---|
+  | Load average 1, 5, 15 min, at start | 24.47, 23.17, 31.05 | 15.61, 22.89, 34.04 |
+  | Load average 1, 5, 15 min, at end | 26.59, 20.07, 27.46 | 24.47, 23.17, 31.05 |
+  | Wall | 252 s | 276 s |
+  | CPU, user + system | 620 + 437 = 1057 s | 568 + 431 = 999 s |
+
+  The other two packages, after the same change (dae67ee0), in the same window:
+
+  | | `hooks` after (dae67ee0) | `internal/keeper` after (dae67ee0) |
+  |---|---|---|
+  | Load average 1 min, start to end | 26.59 to 25.75 | 25.75 to 22.62 |
+  | Wall | 82 s | 31 s |
+  | CPU, user + system | 28 + 30 = 58 s | 71 + 120 = 191 s |
+
+  Against the figures above (taken at load 132 to 149, so not a like-for-like comparison):
+  `hooks` was 130 s wall and 66 s CPU, `internal/keeper` 86 s wall and 273 s CPU.
+
+  Result: for `internal/cli` the wall time did not improve. The after run took 24 s (about 9%)
+  longer while using 58 s (about 5%) less CPU, under nearly the same load. One pair on a shared
+  machine does not settle the wall time. Git processes started by Go in `internal/cli` went from
+  115747 (135031 with git's own children) to 113179 (132608), a drop of about 2%. That count is
+  from an instrumented run (the same `os/exec` overlay, plus `GIT_TRACE2_EVENT`; 262 s wall, not a
+  timing). Its one failing test was `TestSyncLookupCacheStartsFewerGitProcessesWithSameOutcome`,
+  the one this entry already records; it probably fails because of the trace variable set for the
+  count.
+
+  Done since the first measurement: a migrated database template (`storetest.UseTemplate`, called
+  from `TestMain`, so a fresh database copies one migrated file instead of running the migrations;
+  384dc34d), a git repository template helper in `internal/testenv` that builds a repository once
+  and copies it per test (7482c557), and advice to the Go implementer to keep Go's test cache (run
+  without `-count=1` except to check a flaky test; 7e0267ac). Still costing time: the git processes
+  (113179 top-level in `internal/cli`, and git was about 40% of its CPU in the first measurement);
+  the migrations of fresh databases, the `nice`, `ps` and `sh` subprocesses and the waits, none of
+  which were measured again. The shares in the paragraph above are from the first measurement.
 - [x] Finding 383: a task is gated on the base it was prepared on, and CI is the first to test it on
   the current base. g198/pipeline-task-gate-command was prepared on 40d6cc9; #1568 then deleted
   `CommandKeeperGate`, which one of its tests used, and #1572 changed `mill run`'s command
@@ -5402,10 +5444,11 @@ docs task ticks it and moves it into the goal's section.
   `_darwin`/`_unix` files or `runtime.GOOS` branches, and those that start processes, send
   signals or compare paths), and the nightly run the whole suite, which does not count toward the
   base state. The `internal/repotest` workflow tests pin today's matrix and need the same change.
-- [ ] Finding 391: `TestGradleE2EFailedJUnitTestIsFoundInTheReport` takes 28 seconds on every CI run
+- [x] Finding 391: `TestGradleE2EFailedJUnitTestIsFoundInTheReport` takes 28 seconds on every CI run
   and then skips: `gradle --offline` cannot resolve JUnit from the runner's empty cache. It should
   check for the cached dependency first and skip at once, and run only when asked
-  (`MILL_GRADLE_E2E=1`, like the live runner tests).
+  (`MILL_GRADLE_E2E=1`, like the live runner tests). Fixed in #1580: the test runs only with
+  `MILL_GRADLE_E2E=1`, and it checks for the cached JUnit first and skips at once without it.
 - [x] Finding 392: the macOS runner image has neither `shellcheck` nor `tmux`, so the four
   hook-script shellcheck tests and the real-tmux test skipped on every macOS run. Fixed in #1571:
   the macOS check job installs both with Homebrew.
