@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/graph"
+	"github.com/msidorkevich/mill/internal/waits"
 )
 
 // runGoalGraph prints a goal's task graph: the task tree and the counts by status, or a
@@ -36,9 +37,14 @@ func runGoalGraph(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stdout, "no tasks yet (the plan is %s): approve it with `mill plan approve %s`\n", v.Goal.Status, id)
 		return ExitOK
 	}
+	queue, err := s.CommandQueue(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	gates := waits.GateStates(queue)
 	var g graph.Graph
 	for _, t := range v.Tasks {
-		g.Nodes = append(g.Nodes, graph.Node{ID: t.LocalID, Label: t.LocalID, Status: t.Status, Phase: t.Phase})
+		g.Nodes = append(g.Nodes, graph.Node{ID: t.LocalID, Label: t.LocalID, Status: t.Status, Phase: waits.GatePhase(t.Phase, gates[t.ID])})
 		for _, d := range t.DependsOn {
 			g.Edges = append(g.Edges, graph.Edge{From: t.LocalID, To: d})
 		}

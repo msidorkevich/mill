@@ -19,6 +19,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/waits"
 )
 
 const watchUsage = "Usage: mill watch [<goal>|<task>] [--once] [--interval <duration>]"
@@ -164,11 +165,17 @@ func renderWatch(ctx context.Context, w io.Writer, paths project.Paths, cfg conf
 	if err != nil {
 		return err
 	}
+	queue, err := s.CommandQueue(ctx)
+	if err != nil {
+		return err
+	}
+	gates := waits.GateStates(queue)
 	var stages []store.RunningStage
 	for _, r := range allStages {
 		if _, ok := statuses[r.TaskID]; !ok {
 			continue
 		}
+		r.Phase = waits.GatePhase(r.Phase, gates[r.TaskID])
 		// A gate waiting for the load shows the load it waits on, which its reason holds.
 		if r.Phase == store.PhaseLoadWait {
 			t, err := s.GetTask(ctx, r.TaskID)

@@ -28,6 +28,7 @@ import (
 	"github.com/msidorkevich/mill/internal/reach"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/waits"
 )
 
 // Reasons the scheduler writes.
@@ -1615,31 +1616,23 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	if err != nil {
 		return false, fmt.Errorf("read the command queue: %w; check that the mill database is readable", err)
 	}
-	queued, running := map[string]bool{}, 0
+	running := 0
+	for _, c := range cmds {
+		if c.Kind == store.CommandGate && c.TaskID != "" && c.State == store.CommandRunning {
+			running++
+		}
+	}
+	slotFree := running < s.maxParallelGates()
+	gates := waits.GateStates(cmds)
 	if st.inGate == nil {
 		st.inGate = map[string]bool{}
-	}
-	for _, c := range cmds {
-		if c.Kind != store.CommandGate || c.TaskID == "" {
-			continue
-		}
-		switch c.State {
-		case store.CommandRunning:
-			running++
-			st.inGate[c.TaskID] = true
-		case store.CommandQueued:
-			queued[c.TaskID] = true
-		}
-	}
-	if running < s.maxParallelGates() {
-		for id := range queued {
-			st.inGate[id] = true
-		}
 	}
 	st.gateWaiting = map[string]bool{}
 	for _, t := range sch.Tasks {
 		if t.Phase != store.PhaseGateWait {
 			delete(st.inGate, t.ID)
+		} else if waits.GatePhase(t.Phase, gates[t.ID]) == store.PhaseGate || (slotFree && gates[t.ID] == store.CommandQueued) {
+			st.inGate[t.ID] = true
 		}
 		if (t.Phase == store.PhaseGateWait && !st.inGate[t.ID]) || t.Phase == store.PhaseLoadWait {
 			st.gateWaiting[t.ID] = true

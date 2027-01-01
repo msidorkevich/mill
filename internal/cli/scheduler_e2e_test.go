@@ -413,11 +413,10 @@ func TestWatchAndGoalShowDuringRunListBothGoals(t *testing.T) {
 			rows[f[0]] = strings.Join(f[2:], " ")
 		}
 	}
-	// A task waiting for its queued gate command shows the gate-wait phase, "waiting for
-	// gate", as its stage; the phase name has spaces, so the row is matched by prefix.
+	// A task whose gate command runs shows the gate phase as its stage.
 	for _, id := range []string{"g1/a", "g2/b"} {
-		if !strings.HasPrefix(rows[id], store.PhaseGateWait+" ") {
-			t.Errorf("watch row of %s has stage %q, want %s:\n%s", id, rows[id], store.PhaseGateWait, w.stdout)
+		if !strings.HasPrefix(rows[id], store.PhaseGate+" ") {
+			t.Errorf("watch row of %s has stage %q, want %s:\n%s", id, rows[id], store.PhaseGate, w.stdout)
 		}
 	}
 

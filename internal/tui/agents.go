@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/waits"
 )
 
 // maxActionWidth truncates the latest action, like `mill watch`.
@@ -80,6 +81,16 @@ func activities(paths project.Paths, running []store.Attempt, stages []store.Run
 			a.Detail = "" // a stage's gate log is from before the move
 		}
 		out[id] = a
+	}
+	return out
+}
+
+// gateStages returns stages with the phase each task is in given gates, the state of each
+// task's latest gate command (waits.GatePhase). It does not change stages.
+func gateStages(stages []store.RunningStage, gates map[string]string) []store.RunningStage {
+	out := slices.Clone(stages)
+	for i, r := range out {
+		out[i].Phase = waits.GatePhase(r.Phase, gates[r.TaskID])
 	}
 	return out
 }
