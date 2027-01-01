@@ -127,8 +127,8 @@ func TestGoalShowAndWatchPrintWaitReasonOfPendingTask(t *testing.T) {
 	ctx := context.Background()
 	root := watchRepo(t)
 	s := wrdStore(t, root)
-	const reason = "no free agent slot"
-	if err := s.SetWaitReason(ctx, "g1/b", reason); err != nil {
+	const reason = "waiting for a free agent slot (max_parallel = 2)"
+	if err := s.SetWait(ctx, "g1/b", store.Wait{Kind: store.WaitSlot, Ref: store.WaitSlotAgents, Limit: 2}); err != nil {
 		t.Fatal(err)
 	}
 	r := run(t, root, nil, "goal", "show", "g1")

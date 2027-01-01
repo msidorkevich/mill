@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/waits"
 )
 
 var (
@@ -38,6 +40,38 @@ func addTasks(t *testing.T, s *store.Store, ids ...string) {
 			Spec: id, Acceptance: []string{id}, Checks: []string{}, Owns: []string{id + ".txt"}, Size: "S"}); err != nil {
 			t.Fatalf("create task %s: %v", id, err)
 		}
+	}
+}
+
+// agentSlot is the wait of a pending task for one of two agent slots, agentSlotText its text.
+var agentSlot = store.Wait{Kind: store.WaitSlot, Ref: store.WaitSlotAgents, Limit: 2}
+
+const agentSlotText = "waiting for a free agent slot (max_parallel = 2)"
+
+func setWait(t *testing.T, s *store.Store, id string, w store.Wait) {
+	t.Helper()
+	if err := s.SetWait(context.Background(), id, w); err != nil {
+		t.Fatalf("set the wait of %s: %v", id, err)
+	}
+}
+
+// gated gives id status and a branch at head h-<id> that passed its gate there, published at
+// sha ("" for not published).
+func gated(t *testing.T, s *store.Store, id, status, sha string) {
+	t.Helper()
+	b := store.Branch{TaskID: id, Name: "mill/" + id, HeadSHA: "h-" + id, GateSHA: "h-" + id, PublishedSHA: sha}
+	if err := s.SaveBranch(context.Background(), b); err != nil {
+		t.Fatalf("save the branch of %s: %v", id, err)
+	}
+	storetest.SetStatus(t, s, id, status)
+}
+
+// wantLines checks the lines of every row of s with waits judged by w.
+func wantLines(t *testing.T, s *store.Store, w waits.Options, want ...string) {
+	t.Helper()
+	got := lines(rows(t, s, Options{QueuedWaits: noWaits, Waits: w}))
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -87,15 +121,13 @@ func TestRowsListsEverySourceInKindOrder(t *testing.T) {
 	}
 	queue(t, s, store.CommandGate, "d")
 	claim(t, s, "sync", 4242, "c")
-	if err := s.SetWaitReason(ctx, "b", "a free worker"); err != nil {
-		t.Fatal(err)
-	}
+	setWait(t, s, "b", agentSlot)
 	got := rows(t, s, Options{QueuedWaits: noWaits})
 	want := []string{
 		"gate d  queued 3m04s",
 		"a  implementer #1  running 3m04s",
 		"c  claimed by sync (pid 4242): -  held 3m04s",
-		"b  waiting: a free worker",
+		"b  waiting: " + agentSlotText,
 	}
 	if strings.Join(lines(got), "\n") != strings.Join(want, "\n") {
 		t.Fatalf("lines:\n%s\nwant:\n%s", strings.Join(lines(got), "\n"), strings.Join(want, "\n"))
@@ -253,22 +285,20 @@ func TestRowsClaimedTaskWithCommandHasNoOperationRow(t *testing.T) {
 }
 
 func TestRowsCombinedCheckWaitNamesOtherTasks(t *testing.T) {
-	ctx := context.Background()
 	s := openStore(t)
 	addTasks(t, s, "g1/a", "g1/b", "g1/c")
-	reason := "a combined check with g1/b and g1/c"
-	// The store records a wait reason only on a pending task so far; seed the published one.
-	if _, err := s.DB().ExecContext(ctx, `UPDATE tasks SET status = ?, wait_reason = ? WHERE id = ?`,
-		store.TaskPublished, reason, "g1/a"); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"g1/a", "g1/b", "g1/c"} {
+		gated(t, s, id, store.TaskPublished, "")
 	}
+	w := store.Wait{Kind: store.WaitCombined, Tasks: []string{"g1/b", "g1/c"}, Head: "h-g1/a", Base: "base1", Detail: "a.go"}
+	setWait(t, s, "g1/a", w)
 	got := rows(t, s, Options{QueuedWaits: noWaits})
-	if len(got) != 1 || got[0].Kind != KindWait {
-		t.Fatalf("rows = %+v, want one wait row", got)
+	if len(got) != 1 || got[0].Kind != KindWait || got[0].State != store.TaskPublished || got[0].Dead || !got[0].Wait.Equal(w) {
+		t.Fatalf("rows = %+v, want one live wait row with the wait %+v", got, w)
 	}
-	l := Line(got[0], now)
-	if l != "g1/a  waiting: "+reason || !strings.Contains(l, "g1/b") || !strings.Contains(l, "g1/c") {
-		t.Fatalf("line = %q, want it to name g1/b and g1/c", l)
+	want := "g1/a  waiting: waits for a combined check with g1/b, g1/c (both change a.go)"
+	if l := Line(got[0], now); l != want {
+		t.Fatalf("line = %q, want %q", l, want)
 	}
 }
 
@@ -276,24 +306,24 @@ func TestRowsBlockedTaskWaitsOnBudgetOrOperator(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t)
 	addTasks(t, s, "a", "b", "c")
-	for id, reason := range map[string]string{
-		"a": "task budget cannot cover another implementer run: spent $5.00 of $5.00",
-		"b": "goal budget exhausted for g1: spent $50.00 of $50.00",
-		"c": "verifier rejected the change twice",
+	// What is recorded to clear the block decides, whatever its reason says.
+	for id, b := range map[string]struct {
+		reason string
+		clear  store.BlockClear
+	}{
+		"a": {"no money for another run", store.BlockClear{Kind: store.ClearBudget, Ref: "a"}},
+		"b": {"no money in the goal", store.BlockClear{Kind: store.ClearBudget, Ref: "g1"}},
+		"c": {"task budget cannot cover the tests", store.BlockClear{Kind: store.ClearOperator}},
 	} {
-		if err := s.SetTaskStatus(ctx, id, store.TaskBlocked, "", reason); err != nil {
+		if err := s.BlockWithClear(ctx, id, b.reason, b.clear); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got := lines(rows(t, s, Options{QueuedWaits: noWaits}))
-	want := []string{
+	wantLines(t, s, waits.Options{},
 		"a  waiting: its budget",
 		"b  waiting: its budget",
-		"c  waiting: the operator: verifier rejected the change twice",
-	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
+		"c  waiting: the operator: task budget cannot cover the tests",
+	)
 }
 
 func TestRowsBlockedTaskNamesWhatClearsItWhenSelfClearing(t *testing.T) {
@@ -338,20 +368,84 @@ func TestRowsGateSlotClaimGivesOneWaitRow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// b also has a wait reason: it gets that row only.
-	if err := s.SetWaitReason(ctx, "b", "a free worker"); err != nil {
-		t.Fatal(err)
-	}
-	var waits []string
+	// b also has a recorded wait: it gets that row only.
+	setWait(t, s, "b", agentSlot)
+	var got []string
 	for _, r := range rows(t, s, Options{QueuedWaits: noWaits}) {
 		if r.Kind == KindWait {
-			waits = append(waits, Line(r, now))
+			got = append(got, Line(r, now))
 		}
 	}
-	want := []string{"a  waiting: a gate slot", "b  waiting: a free worker"}
-	if strings.Join(waits, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("wait lines:\n%s\nwant:\n%s", strings.Join(waits, "\n"), strings.Join(want, "\n"))
+	want := []string{"a  waiting: a gate slot", "b  waiting: " + agentSlotText}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("wait lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+func TestRowsApprovedQueuedTaskHasWaitRow(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	addTasks(t, s, "g1/a", "g1/b")
+	gated(t, s, "g1/a", store.TaskVerified, "")
+	if err := s.ApproveTask(ctx, "g1/a", 1); err != nil {
+		t.Fatal(err)
+	}
+	w := store.Wait{Kind: store.WaitParent, For: store.WaitForLand, Tasks: []string{"g1/b"}}
+	if _, err := s.RecordApprovalWait(ctx, "g1/a", 1, w); err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, s, waits.Options{}, "g1/a  waiting: publishes when g1/b lands; run `mill sync` after merging it")
+}
+
+func event(t *testing.T, s *store.Store, kind, id string, data any) {
+	t.Helper()
+	if _, err := s.AppendEvent(context.Background(), kind, "", id, data); err != nil {
+		t.Fatalf("append the %s event of %s: %v", kind, id, err)
+	}
+}
+
+func TestRowsDeadWaitForCIRunHasRowAfterGrace(t *testing.T) {
+	s := openStore(t)
+	addTasks(t, s, "g1/a")
+	gated(t, s, "g1/a", store.TaskPublished, "abcdef0123")
+	event(t, s, "task-published", "g1/a", map[string]any{"sha": "abcdef0123"})
+	o := waits.Options{Now: func() time.Time { return now }, CIStartGrace: now.Sub(t0)}
+	wantLines(t, s, o)
+	o.CIStartGrace = time.Minute
+	wantLines(t, s, o, "g1/a  waits for the CI of abcdef01, but no run started since its push")
+}
+
+func TestRowsDeadWaitForMergeHasRow(t *testing.T) {
+	s := openStore(t)
+	addTasks(t, s, "g1/a", "g1/b")
+	gated(t, s, "g1/a", store.TaskPublished, "abcdef0123")
+	setWait(t, s, "g1/a", store.Wait{Kind: store.WaitPRMerge, Tasks: []string{"g1/b"}})
+	wantLines(t, s, waits.Options{})
+	storetest.SetStatus(t, s, "g1/b", store.TaskLanded)
+	wantLines(t, s, waits.Options{}, "g1/a  waits for the PR of g1/b to merge, but it landed")
+}
+
+func TestRowsDeadWaitForParentToLandHasRowWhenPublished(t *testing.T) {
+	s := openStore(t)
+	addTasks(t, s, "g1/a", "g1/b")
+	gated(t, s, "g1/b", store.TaskPublished, "abcdef0123")
+	setWait(t, s, "g1/b", store.Wait{Kind: store.WaitParent, For: store.WaitForLand, Tasks: []string{"g1/a"}})
+	wantLines(t, s, waits.Options{})
+	storetest.SetStatus(t, s, "g1/a", store.TaskLanded)
+	wantLines(t, s, waits.Options{}, "g1/b  waits for g1/a to land, but it landed")
+}
+
+func TestRowsDeadWaitForGateSaysNoneIsQueued(t *testing.T) {
+	s := openStore(t)
+	addTasks(t, s, "g1/a")
+	w := store.Wait{Kind: store.WaitCommand, For: store.CommandGate, Head: "abcdef0123"}
+	gated(t, s, "g1/a", store.TaskPublished, "abcdef0123")
+	setWait(t, s, "g1/a", w)
+	got := rows(t, s, Options{QueuedWaits: noWaits})
+	if len(got) != 1 || !got[0].Dead || !got[0].Wait.Equal(w) {
+		t.Fatalf("rows = %+v, want one dead wait row with the wait %+v", got, w)
+	}
+	wantLines(t, s, waits.Options{}, "g1/a  waits for a re-gate, but no gate is queued")
 }
 
 func TestLineFormatsCommandRows(t *testing.T) {

@@ -78,8 +78,14 @@ func rnxStore(t *testing.T) *store.Store {
 		t.Fatal(err)
 	}
 
-	storetest.SetStatus(t, s, "g1/e", store.TaskPublished)
-	if err := s.SetReadyWait(ctx, "g1/e", "waits for a combined check with g2/a (both change e.go)"); err != nil {
+	// Both tasks of the combined check are published and gated at their heads.
+	for id, head := range map[string]string{"g1/e": "he", "g2/a": "ha"} {
+		if err := s.SaveBranch(ctx, store.Branch{TaskID: id, Name: "mill/" + id, HeadSHA: head, GateSHA: head}); err != nil {
+			t.Fatal(err)
+		}
+		storetest.SetStatus(t, s, id, store.TaskPublished)
+	}
+	if err := s.SetWait(ctx, "g1/e", store.Wait{Kind: store.WaitCombined, Tasks: []string{"g2/a"}, Head: "he", Base: "base1", Detail: "e.go"}); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -115,6 +121,10 @@ func TestRunningNowPaneListsEverything(t *testing.T) {
 	m := dashModel(t, opts, 300) // wide: at least sideBySideWidth columns, so each row fits its frame
 	if got := len(m.snap.RunningNow); got != 5 {
 		t.Fatalf("snapshot has %d Running now rows, want 5: %+v", got, m.snap.RunningNow)
+	}
+
+	if got, wait := nowrun.Line(want[4], clock), "g1/e  waiting: waits for a combined check with g2/a (both change e.go)"; got != wait {
+		t.Errorf("the wait row is %q, want %q", got, wait)
 	}
 
 	lines := dashLines(m)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/waits"
 )
 
 // Kind is what a row shows.
@@ -28,7 +29,8 @@ var kindOrder = map[Kind]int{KindCommand: 0, KindAgent: 1, KindOperation: 2, Kin
 // Row is one thing that runs now or waits. TaskID is "" for a repository command. What is the
 // command kind, the agent role or the claiming command; State is the command state, the
 // attempt ('#<n>'), the step of an operation or the status of a waiting task. Waits is why the
-// row waits, "" when it does not.
+// row waits, "" when it does not. Only a wait row has Wait, what its task waits on, and Dead,
+// whether nothing will end that wait; the Waits of a dead one says why.
 type Row struct {
 	Kind   Kind
 	TaskID string
@@ -36,6 +38,8 @@ type Row struct {
 	State  string
 	Holder string
 	Waits  string
+	Dead   bool
+	Wait   store.Wait
 	PID    int
 	Since  time.Time
 }
@@ -45,6 +49,8 @@ type Options struct {
 	// QueuedWaits returns why each queued command waits, by command id. Callers pass a
 	// closure over store.QueuedCommandWaits with the configured max_parallel_gates.
 	QueuedWaits func(ctx context.Context) (map[int64]string, error)
+	// Waits tell which waits of tasks are dead.
+	Waits waits.Options
 }
 
 // Rows lists the command, agent, operation and wait rows of s's repository, sorted by kind
@@ -62,7 +68,7 @@ func Rows(ctx context.Context, s *store.Store, o Options) ([]Row, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list running now rows: operations: %w", err)
 	}
-	waits, err := waitRows(ctx, s)
+	waiting, err := waitRows(ctx, s, o.Waits)
 	if err != nil {
 		return nil, fmt.Errorf("list running now rows: waits: %w", err)
 	}
@@ -70,7 +76,7 @@ func Rows(ctx context.Context, s *store.Store, o Options) ([]Row, error) {
 	out = append(out, commands...)
 	out = append(out, agents...)
 	out = append(out, operations...)
-	out = append(out, waits...)
+	out = append(out, waiting...)
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {
 			return kindOrder[out[i].Kind] < kindOrder[out[j].Kind]
@@ -112,6 +118,9 @@ func Line(r Row, now time.Time) string {
 		return fmt.Sprintf("%s  claimed by %s (pid %d): %s  held %s", r.TaskID, r.What, r.PID, step,
 			Elapsed(now.Sub(r.Since)))
 	case KindWait:
+		if r.Dead {
+			return fmt.Sprintf("%s  %s", r.TaskID, r.Waits)
+		}
 		return fmt.Sprintf("%s  waiting: %s", r.TaskID, r.Waits)
 	}
 	return fmt.Sprintf("%s  %s %s", r.TaskID, r.Kind, r.State)
