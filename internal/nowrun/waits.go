@@ -2,8 +2,11 @@ package nowrun
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 
+	"github.com/msidorkevich/mill/internal/blockclear"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -49,11 +52,24 @@ func waitRows(ctx context.Context, s *store.Store) ([]Row, error) {
 		if err != nil {
 			return nil, err
 		}
-		why := "the operator: " + t.Reason
+		budget := false
 		for _, m := range budgetBlockMarks {
 			if strings.Contains(t.Reason, m) {
-				why = "its budget"
+				budget = true
 			}
+		}
+		if budget {
+			add(t.ID, t.Status, "its budget")
+			continue
+		}
+		br, err := s.GetBranch(ctx, t.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("read the branch of %s for what clears its block: %w", t.ID, err)
+		}
+		c := blockclear.Of(t, br)
+		why := "the operator: " + t.Reason
+		if blockclear.SelfClearing(c) {
+			why = blockclear.Describe(c)
 		}
 		add(t.ID, t.Status, why)
 	}
