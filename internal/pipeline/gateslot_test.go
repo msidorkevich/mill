@@ -44,6 +44,15 @@ func gateSlotPipelineHold(t *testing.T, e *env) func() {
 	}
 }
 
+// gateSlotPipelineCheckFree fails the test when the task runs left a gate slot held. A gate
+// command ends in the store, which ends the task's wait, before the executor releases its
+// slot, so it first stops the executor, which returns only after its releases.
+func gateSlotPipelineCheckFree(t *testing.T, e *env) {
+	t.Helper()
+	e.stopGates()
+	gateSlotPipelineHold(t, e)()
+}
+
 // gateSlotPipelineWaitPhase waits until task id is running in phase.
 func gateSlotPipelineWaitPhase(t *testing.T, e *env, id, phase string) {
 	t.Helper()
@@ -179,7 +188,7 @@ func TestGateSlotGatesOfConcurrentTasksNeverOverlapWhileAgentsDo(t *testing.T) {
 			t.Errorf("the gate of %s was not queued as a gate command:\n%s", id, e.out)
 		}
 	}
-	gateSlotPipelineHold(t, e)()
+	gateSlotPipelineCheckFree(t, e)
 }
 
 func TestGateSlotWaitingTaskIsInWaitPhaseThenGate(t *testing.T) {
@@ -203,7 +212,7 @@ func TestGateSlotWaitingTaskIsInWaitPhaseThenGate(t *testing.T) {
 	if evs := e.events(t, "waits", "task-gate"); len(evs) != 1 {
 		t.Fatalf("task-gate events = %v", evs)
 	}
-	gateSlotPipelineHold(t, e)()
+	gateSlotPipelineCheckFree(t, e)
 }
 
 func TestGateSlotIsReleasedAfterFailingGate(t *testing.T) {
@@ -216,7 +225,7 @@ func TestGateSlotIsReleasedAfterFailingGate(t *testing.T) {
 	if out.Status != store.TaskBlocked {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
-	gateSlotPipelineHold(t, e)()
+	gateSlotPipelineCheckFree(t, e)
 }
 
 func TestGateSlotIsReleasedWhenCancelledDuringGate(t *testing.T) {
@@ -238,12 +247,12 @@ func TestGateSlotIsReleasedWhenCancelledDuringGate(t *testing.T) {
 	if r.err != nil || r.out.Status != store.TaskBlocked || r.out.Reason != "interrupted" {
 		t.Fatalf("outcome = %+v, %v\n%s", r.out, r.err, e.out)
 	}
-	// The gate command goes on without the task; once it ends its slot is free.
+	// The gate command goes on without the task; once it ends its slot is released.
 	if err := os.WriteFile(never, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gateSlotPipelineWaitCommand(t, e, func(cs []store.Command) bool { return len(cs) == 0 })
-	gateSlotPipelineHold(t, e)()
+	gateSlotPipelineCheckFree(t, e)
 }
 
 func TestGateSlotWaitEndsWhenCancelled(t *testing.T) {
@@ -266,7 +275,7 @@ func TestGateSlotWaitEndsWhenCancelled(t *testing.T) {
 		t.Fatalf("the gate ran although the wait was cancelled: %v", evs)
 	}
 	release()
-	gateSlotPipelineHold(t, e)()
+	gateSlotPipelineCheckFree(t, e)
 }
 
 func TestTaskGateWithoutGateEndFailsAndQueuesNothing(t *testing.T) {
