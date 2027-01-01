@@ -1248,6 +1248,14 @@ because a finding repeats logs `<task> a<n> verdict   counted toward max_attempt
 finding: <issue>`. `mill task show` lists each uncounted attempt as
 `attempt <n> not counted toward max_attempts: <reason>` among the attempt notes.
 
+**Attempt timeouts.** An implementer attempt that runs past `runner.attempt_timeout` (see [CONFIG.md](CONFIG.md))
+is retried once with twice that timeout. The timed-out attempt does not count toward `max_attempts`, and the
+retry starts with the findings the timed-out attempt started with. Mill records an `attempt-timeout-retry`
+event (see [Event stream](REFERENCE.md#event-stream-mill-events)) and logs `<task> a<n> implementer timed out
+after <timeout>; retrying once with <retry>`. Only the first timeout of a run is retried: when the retry times
+out too, the task is blocked with `implementer timed out after <timeout> in attempt <n>; it was already retried
+once with twice the timeout`. Verifiers and resolvers are not retried.
+
 **Gate niceness.** `gate_nice` in `.mill/config.toml` runs every gate command under
 `nice -n <value>`, so gates yield the CPU to your editor and running agents. The default is `10`
 on macOS and Linux and `0` elsewhere. Set `gate_nice = 0` to disable it; a negative value is
@@ -2939,7 +2947,9 @@ below). `mill keep --watch` is removed: it exits with code 2 and says to use `mi
   reason naming the publish failure.
 - **Runs the combined check** when at least two branches are ready (or with `--combined`): all
   ready branches are merged onto `<remote>/<base_branch>` in a throwaway worktree and the gate
-  runs there. A red run is re-run once before it counts (see Combined check below). When it still
+  runs there. A branch is ready when its gate passed at its head, or its gate was deferred to CI and
+  CI is green at a published commit that has the head's tree (see **Combined check: which branches
+  count** below). A red run is re-run once before it counts (see Combined check below). When it still
   fails, mill reports the culprit and its partner with the failed commands. Neither task is blocked.
 - **Reads the base branch's CI** after the pass's landings and merges, and again at each pass while it is
   red (see Base branch CI below).
@@ -2955,14 +2965,28 @@ a `base-red` event, and a change from red to green records `base-green`. Without
 watched, and no task is held for the base. When the hook cannot answer, mill prints
 `base CI of <branch> at <sha> not read: ...` once per head and keeps the stored state.
 
+**Re-running the red base's CI.** Once per red head, the keeper asks the status hook to re-run the failed
+jobs of the base branch (the `base-rerun` event, see [the CI status hook](REFERENCE.md#ci-status)). It logs
+`base branch <branch> at <sha>: CI failed on <tests>; asked the status hook to re-run it`. The re-run has
+finished when a failing check has a URL that the first run did not have. If a test fails in both runs,
+mill drafts one fix goal for those tests (or reuses an open one) and records `base-rerun-failed`; the log
+line reads `CI failed again on <tests>; drafted goal <goal> to fix it`, followed by `(approved by mill)`
+or `` ; approve it with `mill plan approve <goal>` ``. When no test fails in both runs, no goal is drafted and
+the line reads `no fix goal drafted: no test is named as failing in both runs (first run: <checks>; re-run:
+<checks>)`. After `base-rerun-failed` nothing more happens at that head. The tasks stay held while the
+re-run is pending, as described below. A hook that fails records nothing and logs `base branch <branch> at
+<sha>: the failed CI was not re-run: <error>; it is tried again in the next pass` once per head; the next
+pass asks again. Without a `status` hook nothing is re-run.
+
 **The hold on a red base.** While the base is red, `mill run` does not start a ready pending task that the
 failure reaches. For each such task mill asks what its `owns` reach at the red head, with `ci_reach_cmd`
 (see [CONFIG.md](CONFIG.md)). The task is held when that reach includes a package named by a failing test.
 It is held as well when the reach is unknown, which is the case when there is no `ci_reach_cmd`, when the
 command fails, times out or prints nothing, when it prints `./...`, and when a failing check names no test or
 package. In that case every failing test of the base counts, so the task waits for the base to turn green.
-A docs task, and a task whose `owns` are only `.md` files or files under `docs/`, is never held. A task that
-is already running is not held. The held task shows the wait reason `base branch red: <branch> at <sha> fails
+A docs task, and a task whose `owns` are only `.md` files or files under `docs/`, is never held. Neither is a
+task of a flaky-fix goal (a goal with a `flaky_fixes` row, see **Blocked by a flaky test**), whatever its `owns`
+reach: those goals are not held for a red base. A task that is already running is not held. The held task shows the wait reason `base branch red: <branch> at <sha> fails
 <tests>; starts when it is green` (see [Wait reasons](REFERENCE.md#wait-reasons-wait_reason)). When the base is
 green, or no longer red, the reasons are cleared and the tasks start on the next poll. The red base is also a
 Needs-you item (see Needs you below).
@@ -3089,6 +3113,12 @@ left out when the hook printed no URL or the same URL as before. In `--json` out
 carries `pr_url` (the new pull request) and `prev_pr_url` (the previous one), both omitted when
 not set. They appear in `mill sync --json` under `republished[]`, and in `mill keep --json` under
 `keeper.republished[]` and `keeper.sync.republished[]`.
+
+**Combined check: which branches count.** A branch is ready when its task is verified or published and the
+branch is gated at its head. Gated at its head means its gate ran at that head, or its gate was deferred to
+CI (a restack under `restack_gate = "ci"`): the task is `ci-green`, and its published commit has the tree of
+the head. A branch that is not gated at its head is left out of the check without a line of its own, and it
+counts again once its gate passes at its head or CI is green on a published commit with that tree.
 
 **Combined check: branches left out.** A ready branch whose parent task has landed, but which is not yet
 moved onto the base tip, is left out of the combined check instead of being merged with its parent's
@@ -3731,9 +3761,12 @@ key `m` on that task shows the same text instead of starting a merge.
 the base it stacks on is the remote's current tip and not the one fetched last. If the fetch fails, the
 publish stops with that error and pushes nothing: check the remote and the network, then publish again.
 The keeper re-publishes a green PR whose published tree differs from its head: a `ci-green` task whose PR
-targets the base, whose dependencies have all landed and whose published commit has another tree than its
-head is published again instead of being marked ready for review, and the next CI result is awaited at
-the new head. A CI failure on a published commit whose tree differs from the one publish would build now
+targets the base, whose dependencies have all landed, whose published commit has another tree than its
+head and is not up to date with the base, is published again in the same pass instead of being marked
+ready for review, and the next CI result is awaited at the new head. The keeper waits for a re-gate of
+the head only while one is queued or running at that head, or while the head is not gated yet and either
+the latest ended gate command is a keeper re-gate at it, or, with `restack_gate = "local"`, the head moved
+past its last gate. A head that is already gated does not wait for a re-gate that was never queued. A CI failure on a published commit whose tree differs from the one publish would build now
 is re-published the same way, not sent back to the implementer.
 
 **Stuck tasks.** A task that is `running` while no live process claims it (the run that worked on

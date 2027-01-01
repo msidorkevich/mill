@@ -5409,12 +5409,17 @@ docs task ticks it and moves it into the goal's section.
   bug) or not; only blocking findings fail the attempt, and the others are recorded as follow-ups
   of the goal.
   Done (g203/docs-converge): Fixed in g203: only blocking findings fail an attempt; the non-blocking ones are recorded as `verifier-follow-up` events, are not sent to the implementer, and `mill goal show` lists them as follow-ups.
-- [ ] Finding 385: a flaky failure on the base branch holds tasks until someone re-runs CI. Master
+- [x] Finding 385: a flaky failure on the base branch holds tasks until someone re-runs CI. Master
   at 0c99888 failed `TestMergeLandsAndTaskStartsWhileCIFixerQueued`; the base-red hold kept
   g198/pipeline-task-gate-command from starting, and mill drafted no fix goal. The operator re-ran
   the failed jobs by hand. When the base is red, mill should re-run its failed jobs once through
   the status hook's rerun event (as `ci-rerun` does for task PRs) and draft a fix goal only when
   the re-run fails the same tests.
+  Done (document-stall-fixes): the keeper asks the status hook once per red head to re-run the failed
+  base CI (`base-rerun`). A fix goal is drafted only when a test fails in both runs (`base-rerun-failed`),
+  and the tasks of flaky-fix goals are not held for a red base. Fixed in #1601, #1602 and #1605, and on
+  `g207/base-rerun-decision` and `g207/keeper-reruns-red-base`; see "Re-running the red base's CI" in
+  GUIDE.md.
 - [ ] Finding 386: a gate re-runs failed tests even when they fail deterministically. Attempt 7 of
   g198/pipeline-task-gate-command failed 22 internal/keeper tests, all with one message ("the
   pipeline has no GateEnd"); the re-run of those tests took ten more minutes and failed them
@@ -5452,6 +5457,25 @@ docs task ticks it and moves it into the goal's section.
 - [x] Finding 392: the macOS runner image has neither `shellcheck` nor `tmux`, so the four
   hook-script shellcheck tests and the real-tmux test skipped on every macOS run. Fixed in #1571:
   the macOS check job installs both with Homebrew.
+- [x] Finding 393: the combined check counts too few branches. On 2027-01-01, with PRs #1579 to #1586
+  open, the check left out green branches: it counted a branch only when its gate had run at its head,
+  and a restack whose gate was deferred to CI (`restack_gate = "ci"`) runs none there. A check with
+  fewer than two ready branches did not run. The fix also counts a `ci-green` task whose published
+  commit has the tree of its head (`gatedAtHead`).
+  Done (document-stall-fixes): fixed in #1604; see "Combined check: which branches count" in GUIDE.md.
+- [x] Finding 394: a green draft waits for a re-gate that was never queued. On 2027-01-01 four tasks
+  stayed drafts, neither re-published nor marked ready. When the published tree differed from the
+  head's, `regateAtHead` did not first check that the head was already gated: it waited whenever the
+  latest ended gate command was a keeper re-gate at that head, for example a skipped one. `endedGates`
+  does nothing for a gated head, so the wait never ended. The fix does not wait for an ended command
+  once the head is gated, only for a gate at the head that is queued or running.
+  Done (document-stall-fixes): fixed in #1608; see "Publish and the keeper's re-publish" in GUIDE.md.
+- [x] Finding 395: an implementer that hits `runner.attempt_timeout` ends the task at once. On
+  2027-01-01 the implementer of `g202/measure-test-time` timed out, and the task was blocked at once,
+  with no second try. The fix retries the implementer once with twice the
+  timeout, does not count the timed-out attempt, records `attempt-timeout-retry`, and blocks the task
+  when the retry times out too.
+  Done (document-stall-fixes): fixed on `g207/retry-timed-out-attempt`; see "Attempt timeouts" in GUIDE.md.
 
 ### Later
 
