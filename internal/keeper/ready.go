@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -58,8 +59,8 @@ func (k *keeper) readyForReview(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		// SetReadyWait writes only when the value changes; "" clears a reason that no longer holds.
-		if err := k.Store.SetReadyWait(ctx, ts.ID, rc.combined); err != nil {
+		// SetWait writes only when the value changes; a zero wait clears one that no longer holds.
+		if err := k.Store.SetWait(ctx, ts.ID, rc.wait); err != nil {
 			return fmt.Errorf("record what %s waits for: %w; the next pass will retry it", ts.ID, err)
 		}
 		if rc.skip != "" {
@@ -234,9 +235,9 @@ type readyState struct {
 	published, headSHA string
 	// skip is why a green task is neither marked ready nor re-published; "" otherwise.
 	skip string
-	// combined is the reason the task waits for a combined check; "" when it does not. skip
-	// has the same text then.
-	combined string
+	// wait is what the task waits on when it waits for a combined check or for the re-gate of
+	// its head; zero otherwise. skip is its Text then.
+	wait store.Wait
 }
 
 // readyCheck reads what readyForReview does with task id: mark its published commit ready,
@@ -292,7 +293,15 @@ func (k *keeper) readyCheck(ctx context.Context, id string) (readyState, error) 
 		if pending, err := k.regateAtHead(ctx, id, br.HeadSHA, br.GateSHA); err != nil {
 			return readyState{}, err
 		} else if pending {
-			rs.skip = fmt.Sprintf("its head %s is re-gated; it is re-published when the gate ends", strx.Short(br.HeadSHA))
+			gate, err := k.activeGate(ctx, id, br.HeadSHA)
+			if err != nil {
+				return readyState{}, err
+			}
+			rs.wait = store.Wait{Kind: store.WaitCommand, For: store.CommandGate, Head: br.HeadSHA}
+			if gate.ID != 0 {
+				rs.wait.Ref = strconv.FormatInt(gate.ID, 10)
+			}
+			rs.skip = rs.wait.Text()
 			return rs, nil
 		}
 		// A head that differs from its published commit may still be published: the published
@@ -340,44 +349,44 @@ func (k *keeper) readyCheck(ctx context.Context, id string) (readyState, error) 
 	if err != nil {
 		return readyState{}, err
 	}
-	if wait != "" {
-		rs.skip = wait
-		rs.combined = wait
+	if !wait.IsZero() {
+		rs.skip = wait.Text()
+		rs.wait = wait
 		return rs, nil
 	}
 	rs.head = br.PublishedSHA
 	return rs, nil
 }
 
-// combinedWait returns why green task id, whose branch is br, waits for a combined check: it
-// shares changed paths (overlap.Shared, each side read from its merge base with the base tip)
-// with the ready branch (verified or published, gated at its head as gatedAtHead decides) of a
-// task of another goal,
-// and no green combined check covers id and those tasks at their current heads on the current
-// base tip. A ready branch the combined check leaves out (leaveOutUnmoved: its parent landed and
-// it is not yet moved onto the base) is not counted; once moved it is counted again. It returns
-// "" when nothing of another goal overlaps or such a check covers them.
-func (k *keeper) combinedWait(ctx context.Context, id string, br store.Branch) (string, error) {
+// combinedWait returns the combined wait of green task id, whose branch is br, when it waits
+// for a combined check: it shares changed paths (overlap.Shared, each side read from its merge
+// base with the base tip) with the ready branch (verified or published, gated at its head as
+// gatedAtHead decides) of a task of another goal, and no green combined check covers id and
+// those tasks at their current heads on the current base tip. A ready branch the combined check
+// leaves out (leaveOutUnmoved: its parent landed and it is not yet moved onto the base) is not
+// counted; once moved it is counted again. It returns the zero wait when nothing of another goal
+// overlaps or such a check covers them.
+func (k *keeper) combinedWait(ctx context.Context, id string, br store.Branch) (store.Wait, error) {
 	found, err := k.otherGoalsReady(ctx, id)
 	if err != nil || len(found) == 0 {
-		return "", err
+		return store.Wait{}, err
 	}
 	quiet := k.Options
 	quiet.Out = nil // nothing is logged here
 	kept, _, err := leaveOutUnmoved(ctx, quiet, found)
 	if err != nil {
-		return "", fmt.Errorf("decide which ready branches of other goals the combined check covers for %s: %w", id, err)
+		return store.Wait{}, fmt.Errorf("decide which ready branches of other goals the combined check covers for %s: %w", id, err)
 	}
 	if len(kept) == 0 {
-		return "", nil
+		return store.Wait{}, nil
 	}
 	base, err := gitx.RevParse(ctx, k.Paths.Root, "refs/remotes/"+k.upstream)
 	if err != nil {
-		return "", fmt.Errorf("read the tip of %s to check whether %s overlaps the ready branches of other goals: %w; run `git fetch` and try again", k.upstream, id, err)
+		return store.Wait{}, fmt.Errorf("read the tip of %s to check whether %s overlaps the ready branches of other goals: %w; run `git fetch` and try again", k.upstream, id, err)
 	}
 	own, err := k.changedFromBase(ctx, base, br.HeadSHA)
 	if err != nil {
-		return "", fmt.Errorf("list the paths %s changes: %w", id, err)
+		return store.Wait{}, fmt.Errorf("list the paths %s changes: %w", id, err)
 	}
 	heads := map[string]string{id: br.HeadSHA}
 	var ids []string
@@ -386,7 +395,7 @@ func (k *keeper) combinedWait(ctx context.Context, id string, br store.Branch) (
 		o := r.br
 		paths, err := k.changedFromBase(ctx, base, o.HeadSHA)
 		if err != nil {
-			return "", fmt.Errorf("list the paths %s changes to check whether it overlaps %s: %w", o.TaskID, id, err)
+			return store.Wait{}, fmt.Errorf("list the paths %s changes to check whether it overlaps %s: %w", o.TaskID, id, err)
 		}
 		shared := overlap.Shared(own, paths)
 		if len(shared) == 0 {
@@ -399,16 +408,16 @@ func (k *keeper) combinedWait(ctx context.Context, id string, br store.Branch) (
 		}
 	}
 	if len(ids) == 0 {
-		return "", nil
+		return store.Wait{}, nil
 	}
 	ok, err := k.Store.GreenCombinedCovers(ctx, heads, base)
 	if err != nil {
-		return "", fmt.Errorf("check whether a green combined check covers %s with %s: %w", id, strings.Join(ids, ", "), err)
+		return store.Wait{}, fmt.Errorf("check whether a green combined check covers %s with %s: %w", id, strings.Join(ids, ", "), err)
 	}
 	if ok {
-		return "", nil
+		return store.Wait{}, nil
 	}
-	return fmt.Sprintf("waits for a combined check with %s (both change %s)", strings.Join(ids, ", "), path), nil
+	return store.Wait{Kind: store.WaitCombined, Tasks: ids, Head: br.HeadSHA, Base: base, Detail: path}, nil
 }
 
 // sharedFile returns the first of shared that is a file own changes, or shared[0] when both
