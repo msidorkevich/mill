@@ -59,6 +59,17 @@ type Options struct {
 // migrations. A database that already has a schema is first backed up to
 // <dir of path>/backups/mill-v<old>-to-v<new>-<ts>.db; if that fails nothing is migrated.
 func Open(ctx context.Context, path string, opts Options) (*Store, error) {
+	return openFrom(ctx, path, opts, testTemplateInUse.Load())
+}
+
+// openFrom is Open that starts a missing database from template. Outside tests template is nil
+// (see UseTestTemplate).
+func openFrom(ctx context.Context, path string, opts Options, template *testTemplate) (*Store, error) {
+	if template != nil && opts.migrations == nil {
+		if err := template.place(ctx, path); err != nil {
+			return nil, err
+		}
+	}
 	// The driver runs every _pragma on each connection it opens, so a connection the pool
 	// reopens also gets busy_timeout. busy_timeout only waits for the lock; a transaction
 	// that keeps the write lock for a long time can still exceed it (see tryGateSlot).
