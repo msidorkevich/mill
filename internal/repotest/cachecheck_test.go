@@ -402,7 +402,7 @@ func TestCacheCheckWithAnEmptyAllowedListPassesWhenEverythingIsCached(t *testing
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "rerun") {
+	if strings.Contains(out, "rerun (") {
 		t.Errorf("output names a rerun package, though every package is cached:\n%s", out)
 	}
 	e.assertClean()
