@@ -52,6 +52,7 @@ var eventKinds = []EventKind{
 	{"combined-probe", "none", false, CombinedProbeData{}},
 	{"combined-started", "none", false, CombinedStartedData{}},
 	{"combined-stopped", "none", false, CombinedStoppedData{}},
+	{"dead-wait", "task", false, DeadWaitData{}},
 	{"gate-base-compared", "task", false, GateBaseComparedData{}},
 	{"gate-base-failing", "task", false, GateBaseFailingData{}},
 	{"gate-deferred-to-ci", "task", false, GateDeferredToCIData{}},
@@ -348,6 +349,16 @@ type CombinedStoppedData struct {
 	Reason string `json:"reason"`
 }
 
+// DeadWaitData is a recorded wait of a task that nothing will end.
+type DeadWaitData struct {
+	Wait Wait `json:"wait"`
+	// Key is the Key of Wait and Text the sentence shown for it.
+	Key  string `json:"key"`
+	Text string `json:"text"`
+	// Why says why nothing will end the wait.
+	Why string `json:"why"`
+}
+
 type GateBaseComparedData struct {
 	Attempt int                              `json:"attempt"`
 	Start   string                           `json:"start"`
@@ -554,6 +565,8 @@ type TaskApprovalWaitingData struct {
 	Reason  string `json:"reason"`
 	// WaitsFor lists the tasks the reason names; older events lack it.
 	WaitsFor []string `json:"waits_for,omitempty"`
+	// Wait is what the task waits on, whose text is Reason; older events lack it.
+	Wait *Wait `json:"wait,omitempty"`
 }
 
 type TaskApprovedData struct {

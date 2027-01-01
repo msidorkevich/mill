@@ -697,6 +697,9 @@ SET status = 'skipped',
 	ended_at = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')
 WHERE kind = 'keeper-gate' AND status IN ('queued', 'running');
 `},
+	// 57: what a task waits on, as JSON (see SetWait), '' when nothing is recorded. An older
+	// mill ignores it.
+	migration{Additive: true, Backfill: addWaitColumn},
 )
 
 // commandsTableSQL creates the commands table of migration 55. task_id has no foreign key:
@@ -771,6 +774,22 @@ func addRestackWaitColumn(ctx context.Context, tx *sql.Tx) error {
 	}
 	if _, err := tx.ExecContext(ctx, `ALTER TABLE tasks ADD COLUMN restack_wait TEXT NULL`); err != nil {
 		return fmt.Errorf("add column restack_wait to tasks: %w", err)
+	}
+	return nil
+}
+
+// addWaitColumn adds tasks.wait (migration 57) when it is missing: a database set back to an
+// earlier version may still have it.
+func addWaitColumn(ctx context.Context, tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'wait'`).Scan(&n); err != nil {
+		return fmt.Errorf("read the columns of tasks: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE tasks ADD COLUMN wait TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add column wait to tasks: %w", err)
 	}
 	return nil
 }
