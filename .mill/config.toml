@@ -63,4 +63,4 @@ attempt = { usd = 6.0, tokens = 1_200_000 }  # core changes ran out at 3.0 mid-i
 usd = 20.0
 
 [budget.goal]
-tokens = 6_000_000
+tokens = 9_000_000  # g208 (22 tasks) stopped at 4.8M of 6M with four tasks left
