@@ -712,6 +712,9 @@ UPDATE tasks SET clear_kind = 'budget', clear_ref = goal_id
 WHERE status = 'blocked' AND clear_kind IN ('', 'operator') AND COALESCE(goal_id, '') <> ''
 	AND instr(reason, 'goal budget exhausted for') > 0;
 `},
+	// 59: the step a running command is in and since when (see SetCommandStep), '' and NULL
+	// when none. An older mill ignores them.
+	migration{Additive: true, Backfill: addCommandStepColumns},
 )
 
 // commandsTableSQL creates the commands table of migration 55. task_id has no foreign key:
@@ -827,6 +830,28 @@ func migrateCommands(ctx context.Context, tx *sql.Tx) error {
 	}
 	if _, err := tx.ExecContext(ctx, commandsIndexSQL); err != nil {
 		return fmt.Errorf("index commands: %w", err)
+	}
+	return nil
+}
+
+// addCommandStepColumns adds commands.step and step_since (migration 59) when they are
+// missing: a database set back to an earlier version may still have them.
+func addCommandStepColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, c := range []struct{ name, def string }{
+		{"step", "TEXT NOT NULL DEFAULT ''"},
+		{"step_since", "TEXT NULL"},
+	} {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('commands') WHERE name = ?`, c.name).Scan(&n); err != nil {
+			return fmt.Errorf("read the columns of commands: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
+		// The name and definition are constants above; ALTER TABLE takes no bound parameters.
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE commands ADD COLUMN `+c.name+` `+c.def); err != nil {
+			return fmt.Errorf("add column %s to commands: %w", c.name, err)
+		}
 	}
 	return nil
 }

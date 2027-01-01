@@ -149,7 +149,7 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 	for _, r := range deadItems {
 		// Only the command as it was read: one finished or taken again since is left alone.
 		if _, err := tx.ExecContext(ctx, `UPDATE commands SET status = ?, holder = '', claimed_at = NULL, started_at = NULL,
-			waiting = '' WHERE id = ? AND status = ? AND holder = ?`, CommandQueued, r.id, CommandRunning, r.owner); err != nil {
+			waiting = '', step = '', step_since = NULL WHERE id = ? AND status = ? AND holder = ?`, CommandQueued, r.id, CommandRunning, r.owner); err != nil {
 			return Command{}, false, fmt.Errorf("queue command %d again, left running by a dead process: %w; check that the mill database is writable and retry", r.id, err)
 		}
 	}
