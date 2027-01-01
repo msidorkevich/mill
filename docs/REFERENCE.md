@@ -1673,7 +1673,7 @@ Every other item has `info` omitted, and its `command` and `key` name what to do
 
 **Clear fields and kinds.** The item of a blocked or failed task has two more fields, omitted on other
 items: `clear_kind` is the kind of the condition that clears the block (`task-lands`, `goal-lands`,
-`reachable`, `base-moved`, `host-works`, `slept`, `ci-green` or `operator`, as in `block_clear.kind` of
+`reachable`, `base-moved`, `host-works`, `slept`, `ci-green`, `budget` or `operator`, as in `block_clear.kind` of
 `mill/task@1`) and `clears` is its phrase, such as `clears when g143 lands` or `waits for the
 operator`.
 
@@ -1898,8 +1898,9 @@ them:
 - `block_clear` (object, omitted when none is recorded) on the task object of `mill/task@1` and
   `mill/review@1`: what clears the task's block, `{"kind", "ref", "free"}`. `kind` is one of
   `task-lands` (`ref` is the task id), `goal-lands` (`ref` is the goal id), `reachable`, `base-moved`
-  (`ref` is the base commit the block recorded), `host-works` (`ref` names the host), `slept` and
-  `operator`. All but `operator` clear without you. `ref` is omitted when empty; `free` (omitted
+  (`ref` is the base commit the block recorded), `host-works` (`ref` names the host), `slept`,
+  `ci-green` (`ref` is the head commit whose CI failed), `budget` (`ref` is the id of the task or goal
+  that needs more budget) and `operator`. All but `budget` and `operator` clear without you. `ref` is omitted when empty; `free` (omitted
   when false) is `true` when the retry costs no attempt. See the GUIDE's
   [blocks and what clears them](GUIDE.md#goal-workflow-from-plan-to-verified-branches).
 - `restack_wait` (string, omitted when empty) on the task object of `mill/task@1` and `mill/review@1`:

@@ -23,6 +23,8 @@ const (
 	ClearSlept = "slept"
 	// ClearOperator: no condition; only an operator clears the block.
 	ClearOperator = "operator"
+	// ClearBudget: the task or goal named by Ref gets more budget. An operator acts on it.
+	ClearBudget = "budget"
 	// ClearCIGreen: CI turns green on the published head; Ref is the head SHA whose CI failed.
 	ClearCIGreen = "ci-green"
 )
@@ -127,11 +129,11 @@ func (s *Store) BlockedUntilCIGreen(ctx context.Context, root string) ([]Task, e
 }
 
 // BlockedWithClear lists the blocked tasks of the repository at root that have a recorded
-// condition other than ClearOperator, in id order.
+// condition other than ClearOperator and ClearBudget, which an operator acts on, in id order.
 func (s *Store) BlockedWithClear(ctx context.Context, root string) ([]Task, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+taskCols+` FROM tasks
-		WHERE repo_root = ? AND status = ? AND clear_kind <> '' AND clear_kind <> ?
-		ORDER BY id`, root, TaskBlocked, ClearOperator)
+		WHERE repo_root = ? AND status = ? AND clear_kind <> '' AND clear_kind NOT IN (?, ?)
+		ORDER BY id`, root, TaskBlocked, ClearOperator, ClearBudget)
 	if err != nil {
 		return nil, fmt.Errorf("list the blocked tasks of %s with a clear condition: %w", root, err)
 	}
