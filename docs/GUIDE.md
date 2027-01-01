@@ -2101,13 +2101,14 @@ others clear by themselves, and the running `mill run` (or the next `mill run <g
 | `host-works` | the host workers run on works again | mill |
 | `slept` | the machine is awake again (the block came from a run cut off by sleep) | mill |
 | `ci-green` | CI reports success at the head the block recorded (a `CI failed twice` block) | mill |
+| `budget` | the task or goal it names gets more budget (a task grant, or a higher `[budget.goal]`) | you |
 | `operator` | you act: fix the cause, then `mill task retry` or `mill run <goal> --retry-blocked` | you |
 
 A block with no recorded condition is an `operator` block, unless the task's data tells the
 condition (a flaky hold names its fix goal; an `unreachable:` reason is `reachable`; a publish blocked
 by a moved base is `base-moved`). A condition that mill cannot decide (a probe fails) is never treated
 as met: the task stays blocked and the failure is printed. The retry of a block marked free costs no
-attempt. Only an `operator` block ends a run's wait: while every block a covered goal has clears by
+attempt. Only an `operator` or `budget` block ends a run's wait: while every block a covered goal has clears by
 itself, `mill run` stays up and applies the clearing.
 
 A task that CI failed twice at the same head (`CI failed twice at <sha>: ...`) is blocked with the

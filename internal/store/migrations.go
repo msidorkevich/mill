@@ -700,6 +700,18 @@ WHERE kind = 'keeper-gate' AND status IN ('queued', 'running');
 	// 57: what a task waits on, as JSON (see SetWait), '' when nothing is recorded. An older
 	// mill ignores it.
 	migration{Additive: true, Backfill: addWaitColumn},
+	// 58: the tasks an older mill blocked on a budget get clear kind budget (ClearBudget), with
+	// the task or goal whose budget it is as the reference. Only clear_kind and clear_ref
+	// change, and an older mill does not retry a kind it does not know. The reason texts are
+	// matched here and nowhere else.
+	migration{Additive: true, SQL: `
+UPDATE tasks SET clear_kind = 'budget', clear_ref = id
+WHERE status = 'blocked' AND clear_kind IN ('', 'operator')
+	AND instr(reason, 'task budget cannot cover') > 0;
+UPDATE tasks SET clear_kind = 'budget', clear_ref = goal_id
+WHERE status = 'blocked' AND clear_kind IN ('', 'operator') AND COALESCE(goal_id, '') <> ''
+	AND instr(reason, 'goal budget exhausted for') > 0;
+`},
 )
 
 // commandsTableSQL creates the commands table of migration 55. task_id has no foreign key:

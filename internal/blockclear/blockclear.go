@@ -97,7 +97,7 @@ func Holds(ctx context.Context, task string, c store.BlockClear, p Probes) (bool
 		return ok, nil
 	case store.ClearSlept:
 		return true, nil
-	case store.ClearOperator:
+	case store.ClearOperator, store.ClearBudget:
 		return false, nil
 	}
 	return false, fmt.Errorf("unknown block condition kind %q; update mill or clear the block by hand", c.Kind)
@@ -125,6 +125,8 @@ func Describe(c store.BlockClear) string {
 		return "clears once the machine is awake"
 	case store.ClearOperator:
 		return "waits for the operator"
+	case store.ClearBudget:
+		return "waits for its budget"
 	}
 	return "waits for the operator (unknown condition " + c.Kind + ")"
 }

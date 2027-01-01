@@ -138,6 +138,20 @@ func TestDescribeSelfClearingMatchesKinds(t *testing.T) {
 	}
 }
 
+func TestBudgetBlockNeedsOperator(t *testing.T) {
+	c := store.BlockClear{Kind: store.ClearBudget, Ref: "g1/a"}
+	got, err := Holds(context.Background(), "g1/a", c, fake{task: true, goal: true, ci: true})
+	if err != nil || got {
+		t.Errorf("Holds = %v, %v; want false, nil", got, err)
+	}
+	if SelfClearing(c) {
+		t.Error("SelfClearing = true, want false")
+	}
+	if d := Describe(c); d != "waits for its budget" {
+		t.Errorf("Describe = %q", d)
+	}
+}
+
 func TestDescribeCIGreenNamesShortSHA(t *testing.T) {
 	d := Describe(store.BlockClear{Kind: store.ClearCIGreen, Ref: "0123456789abcdef"})
 	if d != "clears when CI at 01234567 passes" {
