@@ -76,19 +76,40 @@ func TestBaseRedItemKeyChangesWithTheHead(t *testing.T) {
 func TestBaseRedItemListsTasksHeldForTheRedBase(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.goal([]string{"a"}, []string{"b"}, []string{"c"})
+	f.goal([]string{"a"}, []string{"b"}, []string{"c"}, []string{"d"}, []string{"e"})
+	redWait := store.Wait{Kind: store.WaitBaseRed, Ref: "main", Head: "abc1234567", Detail: "internal/store TestA"}
 	for _, id := range []string{"g1/a", "g1/b"} {
-		if err := f.s.SetWaitReason(f.ctx, id, store.BaseRedWaitPrefix+"main is red"); err != nil {
+		if err := f.s.SetWait(f.ctx, id, redWait); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := f.s.SetWaitReason(f.ctx, "g1/c", "waits for something else"); err != nil {
+	if err := f.s.SetWait(f.ctx, "g1/c", store.Wait{Kind: store.WaitOperator, Detail: "waits for something else"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetWait(f.ctx, "g1/d", store.Wait{Kind: store.WaitBaseRed, Ref: "main", Head: "older0000"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetWaitReason(f.ctx, "g1/e", store.BaseRedWaitPrefix+"main is red"); err != nil {
 		t.Fatal(err)
 	}
 	f.recordBaseCI(redBase("abc1234567"))
 	got := f.baseRedItems()
 	if len(got) != 1 || got[0].Reason != "holds 2 tasks: g1/a, g1/b" {
 		t.Fatalf("items = %+v, want one listing holds 2 tasks: g1/a, g1/b", got)
+	}
+}
+
+func TestBaseRedItemDoesNotHoldTasksForAnOlderHead(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.goal([]string{"a"})
+	if err := f.s.SetWait(f.ctx, "g1/a", store.Wait{Kind: store.WaitBaseRed, Ref: "main", Head: "older0000"}); err != nil {
+		t.Fatal(err)
+	}
+	f.recordBaseCI(redBase("abc1234567"))
+	got := f.baseRedItems()
+	if len(got) != 1 || got[0].Reason != "" {
+		t.Fatalf("items = %+v, want one base-red item that holds no task", got)
 	}
 }
 

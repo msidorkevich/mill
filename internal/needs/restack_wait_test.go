@@ -80,3 +80,92 @@ func TestNeedsRestackWaitGoesAwayWhenCleared(t *testing.T) {
 		t.Errorf("g1/b is %s, want pending", tk.Status)
 	}
 }
+
+func TestNeedsRestackWaitSaysTheParentLanded(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	f.goal([]string{"a"}, []string{"b", "a"})
+	if err := f.s.SetRestackWait(ctx, "g1/b", "parent g1/a has not moved"); err != nil {
+		t.Fatal(err)
+	}
+	f.status("g1/a", store.TaskLanded)
+	got := restackWaitItems(f.compute())
+	if len(got) != 1 || got[0].What != "waiting to restack: parent g1/a has landed; the next pass restacks it" {
+		t.Fatalf("restack-wait items = %+v, want one item saying g1/a landed", got)
+	}
+}
+
+// approvedRestackWait is a fixture whose approved task g1/c, which depends on g1/a and g1/b,
+// waits to restack.
+func approvedRestackWait(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.goal([]string{"a"}, []string{"b"}, []string{"c", "a", "b"})
+	f.status("g1/c", store.TaskVerified)
+	f.approve("g1/c")
+	if err := f.s.SetRestackWait(f.ctx, "g1/c", "waiting to restack: parent g1/a has not moved onto its new base yet (conflict)"); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f *fixture) wantRestackWhat(want string) {
+	f.t.Helper()
+	got := restackWaitItems(f.compute())
+	if len(got) != 1 || got[0].What != want {
+		f.t.Fatalf("restack-wait items = %+v, want one with What %q", got, want)
+	}
+}
+
+func TestNeedsRestackWaitOfGatedApprovedTaskNamesTheUnlandedParent(t *testing.T) {
+	t.Parallel()
+	f := approvedRestackWait(t)
+	if _, err := f.s.AppendEvent(f.ctx, "task-gate", "g1", "g1/c", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	f.wantRestackWhat("waiting to restack: parent g1/a has not moved onto its new base yet")
+	f.status("g1/a", store.TaskLanded)
+	f.wantRestackWhat("waiting to restack: parent g1/b has not moved onto its new base yet")
+	f.status("g1/b", store.TaskLanded)
+	f.wantRestackWhat("waiting to restack: parent g1/a has landed; the next pass restacks it")
+}
+
+func TestNeedsRestackWaitBesideAnApprovalWaitKeepsItsText(t *testing.T) {
+	t.Parallel()
+	for name, wait := range map[string]store.Wait{
+		"publish":         {Kind: store.WaitParent, For: store.WaitForPublish, Tasks: []string{"g1/b"}},
+		"moved onto base": {Kind: store.WaitParent, For: store.WaitForRestack, Base: "main", Tasks: []string{"g1/b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := approvedRestackWait(t)
+			if _, err := f.s.RecordApprovalWait(f.ctx, "g1/c", 1, wait); err != nil {
+				t.Fatal(err)
+			}
+			f.wantRestackWhat("waiting to restack: parent g1/a has not moved onto its new base yet")
+		})
+	}
+}
+
+func TestNeedsRestackWaitIgnoresADeadApprovalWait(t *testing.T) {
+	t.Parallel()
+	f := approvedRestackWait(t)
+	wait := store.Wait{Kind: store.WaitParent, For: store.WaitForPublish, Tasks: []string{"g1/b"}}
+	if _, err := f.s.RecordApprovalWait(f.ctx, "g1/c", 1, wait); err != nil {
+		t.Fatal(err)
+	}
+	f.status("g1/b", store.TaskLanded)
+	f.wantRestackWhat("waiting to restack: parent g1/a has not moved onto its new base yet")
+}
+
+func TestNeedsRestackWaitThatNothingEndsIsItsDeadText(t *testing.T) {
+	t.Parallel()
+	f := approvedRestackWait(t)
+	wait := store.Wait{Kind: store.WaitParent, For: store.WaitForRestack, Tasks: []string{"g1/b"}}
+	if _, err := f.s.RecordApprovalWait(f.ctx, "g1/c", 1, wait); err != nil {
+		t.Fatal(err)
+	}
+	f.status("g1/b", store.TaskLanded)
+	f.wantRestackWhat("waits for a restack onto g1/b, but it landed")
+}
