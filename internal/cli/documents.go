@@ -121,6 +121,8 @@ type goalDoc struct {
 	Goal   store.Goal   `json:"goal"`
 	Usage  budget.Usage `json:"usage"`
 	Tasks  []goalTask   `json:"tasks"`
+	// FollowUps are the non-blocking verifier findings of the goal's tasks, never null.
+	FollowUps []store.FollowUp `json:"follow_ups"`
 }
 
 // syncDoc is the document of mill sync --json.
