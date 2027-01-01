@@ -29,6 +29,8 @@ type Hooks struct {
 	Slot *gate.Slot
 	// OnLoadWait is called once, with the load, when the gate starts to wait for the load to drop.
 	OnLoadWait func(load float64)
+	// OnRerun is gate.Options.OnRerun: it is told when a re-run of failed tests starts and ends.
+	OnRerun func(ctx context.Context, step string) error
 	// OnReuse is called when a recorded pass is reused, with the pass and the task that recorded it.
 	OnReuse func(ctx context.Context, g gate.Result, reusedFrom string) error
 	// OnAcquired, Leftovers and Record are those of gate.Request.

@@ -27,7 +27,8 @@ const (
 var kindOrder = map[Kind]int{KindCommand: 0, KindAgent: 1, KindOperation: 2, KindWait: 3}
 
 // Row is one thing that runs now or waits. TaskID is "" for a repository command. What is the
-// command kind, the agent role or the claiming command; State is the command state, the
+// command kind (or, in the row after a running command, the step it is in), the agent role or
+// the claiming command; State is the command state, the
 // attempt ('#<n>'), the step of an operation or the status of a waiting task. Waits is why the
 // row waits, "" when it does not. Only a wait row has Wait, what its task waits on, and Dead,
 // whether nothing will end that wait; the Waits of a dead one says why.
