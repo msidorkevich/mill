@@ -46,9 +46,12 @@ func TestNeedsShowsRunningNow(t *testing.T) {
 		t.Errorf("the items list the gate row:\n%s", r.stdout)
 	}
 	lines := strings.Split(strings.TrimSuffix(section, "\n"), "\n")
-	if len(lines) != 2 || !strings.HasPrefix(lines[0], "  gate g1/b  running ") ||
-		!strings.HasPrefix(lines[1], "  g1/a  implement #2  running ") {
-		t.Errorf("Running now rows = %q, want the gate of g1/b then the agent of g1/a:\n%s", lines, r.stdout)
+	if len(lines) != 3 || lines[0] != "  Running (2)" || !strings.HasPrefix(lines[1], "  g1/a  implement #2  running ") ||
+		!strings.HasPrefix(lines[2], "  gate g1/b  running ") {
+		t.Errorf("Running now rows = %q, want the header, the older agent of g1/a, then the gate of g1/b:\n%s", lines, r.stdout)
+	}
+	if strings.Contains(section, "holder") {
+		t.Errorf("the gate this process holds names its holder:\n%s", r.stdout)
 	}
 
 	j := run(t, root, nil, "needs", "--json")
@@ -69,11 +72,13 @@ func TestNeedsPrintsNoRunningNowSectionWhenNothingRuns(t *testing.T) {
 	}
 }
 
-// nrnWaitLines are the lines of out that start with the id of a task of g1, without indent.
+// nrnWaitLines are the lines of out that start with the id of a task of g1 and the headers of
+// the groups of waits, without indent.
 func nrnWaitLines(out string) string {
 	var ls []string
 	for _, l := range strings.Split(out, "\n") {
-		if l = strings.TrimPrefix(l, "  "); strings.HasPrefix(l, "g1/") {
+		if l = strings.TrimPrefix(l, "  "); strings.HasPrefix(l, "g1/") ||
+			strings.HasPrefix(l, "Blocked, clears by itself (") || strings.HasPrefix(l, "Needs you (") {
 			ls = append(ls, l)
 		}
 	}
@@ -112,14 +117,14 @@ func TestRunningNowWaitRowsAreTheSameInWatchNeedsAndDashboard(t *testing.T) {
 
 	gate := "g1/a  waits for a re-gate, but no gate is queued"
 	ci := "g1/b  waits for the CI of abcdef01, but no run started since its push"
-	rest := "g1/c  waiting: waiting for a free agent slot (max_parallel = 2)\ng1/d  waiting: publishes when g1/e is published"
+	clears := "Blocked, clears by itself (2)\ng1/c  until an agent slot is free (max_parallel = 2)\ng1/d  until g1/e is published"
 	for _, c := range []struct {
 		name  string
 		after time.Duration
 		want  string
 	}{
-		{"within the CI start grace", 0, gate + "\n" + rest},
-		{"past the CI start grace", 2 * time.Hour, gate + "\n" + ci + "\n" + rest},
+		{"within the CI start grace", 0, clears + "\nNeeds you (1)\n" + gate},
+		{"past the CI start grace", 2 * time.Hour, clears + "\nNeeds you (2)\n" + gate + "\n" + ci},
 	} {
 		env := Env{Now: func() time.Time { return base.Add(c.after) }}
 		w := runEnv(t, root, env, "watch", "--once")

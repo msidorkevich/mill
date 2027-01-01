@@ -229,3 +229,61 @@ func TestRunningPaneEnterOnARepositoryCommandOpensNothing(t *testing.T) {
 		t.Errorf("enter on a repository command wrote to the output panel:\n%s", after)
 	}
 }
+
+// rpnGrouped are rpnRows under the headers nowrun.Rows gives them, with a second waiting task.
+func rpnGrouped() []nowrun.Row {
+	r := rpnRows()
+	return []nowrun.Row{
+		{Kind: nowrun.KindHeader, What: "Running (2)"}, r[0], r[1],
+		{Kind: nowrun.KindHeader, What: "Blocked, clears by itself (1)"}, r[2],
+		{Kind: nowrun.KindHeader, What: "Needs you (1)"}, {Kind: nowrun.KindWait, TaskID: "g1/d", Waits: "the operator"},
+	}
+}
+
+func TestRunningPaneCursorSkipsHeaderLines(t *testing.T) {
+	t.Parallel()
+	m := rpnModel(t, &rpnSource{rows: rpnGrouped()}, &rpnClock{now: clock}, 160, 40)
+	out := screen(m)
+	if !strings.Contains(out, "┌ Running now (4) ") {
+		t.Errorf("the title does not count the 4 rows without their headers:\n%s", out)
+	}
+	for _, r := range rpnGrouped() {
+		if line := nowrun.Line(r, clock); !strings.Contains(out, line) {
+			t.Errorf("the screen lacks %q:\n%s", line, out)
+		}
+	}
+	press(m, "tab", "tab", "tab")
+	selected := func() string {
+		for _, l := range strings.Split(m.running.View(100, 20, clock), "\n") {
+			if strings.HasPrefix(l, markSelected+" ") {
+				return strings.TrimPrefix(l, markSelected+" ")
+			}
+		}
+		return ""
+	}
+	rows := []nowrun.Row{rpnGrouped()[1], rpnGrouped()[2], rpnGrouped()[4], rpnGrouped()[6]}
+	for i, r := range rows {
+		if i > 0 {
+			press(m, "down")
+		}
+		if got, want := selected(), nowrun.Line(r, clock); got != want {
+			t.Errorf("after %d downs the cursor is on %q, want %q", i, got, want)
+		}
+	}
+	press(m, "up")
+	drain(m, press(m, "enter"))
+	if m.overlay != overlayDetail || m.detail.SelectedTask() != "g1/c" {
+		t.Errorf("enter opened overlay %d with task %q, want the detail of g1/c", m.overlay, m.detail.SelectedTask())
+	}
+}
+
+func TestRunningPaneScrollsToTheCursorRowPastHeaders(t *testing.T) {
+	t.Parallel()
+	p := &runningPane{}
+	p.set(snapshot{RunningNow: rpnGrouped()})
+	p.move(3)
+	lines := strings.Split(p.View(100, 2, clock), "\n")
+	if len(lines) != 2 || lines[0] != "Needs you (1)" || !strings.HasPrefix(lines[1], markSelected+" g1/d") {
+		t.Errorf("a pane of 2 lines shows %q, want the header and the selected row of g1/d", lines)
+	}
+}

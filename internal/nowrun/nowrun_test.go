@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,10 +44,10 @@ func addTasks(t *testing.T, s *store.Store, ids ...string) {
 	}
 }
 
-// agentSlot is the wait of a pending task for one of two agent slots, agentSlotText its text.
+// agentSlot is the wait of a pending task for one of two agent slots, agentSlotLine what its line says.
 var agentSlot = store.Wait{Kind: store.WaitSlot, Ref: store.WaitSlotAgents, Limit: 2}
 
-const agentSlotText = "waiting for a free agent slot (max_parallel = 2)"
+const agentSlotLine = "until an agent slot is free (max_parallel = 2)"
 
 func setWait(t *testing.T, s *store.Store, id string, w store.Wait) {
 	t.Helper()
@@ -77,7 +78,14 @@ func wantLines(t *testing.T, s *store.Store, w waits.Options, want ...string) {
 
 func noWaits(context.Context) (map[int64]string, error) { return nil, nil }
 
+// rows are the rows of s without the header rows of their groups.
 func rows(t *testing.T, s *store.Store, o Options) []Row {
+	t.Helper()
+	return slices.DeleteFunc(grouped(t, s, o), func(r Row) bool { return r.Kind == KindHeader })
+}
+
+// grouped are the rows of s with the header rows of their groups.
+func grouped(t *testing.T, s *store.Store, o Options) []Row {
 	t.Helper()
 	got, err := Rows(context.Background(), s, o)
 	if err != nil {
@@ -112,7 +120,7 @@ func queue(t *testing.T, s *store.Store, kind, task string) int64 {
 	return id
 }
 
-func TestRowsListsEverySourceInKindOrder(t *testing.T) {
+func TestRowsListsEverySource(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t)
 	addTasks(t, s, "a", "b", "c", "d")
@@ -124,15 +132,15 @@ func TestRowsListsEverySourceInKindOrder(t *testing.T) {
 	setWait(t, s, "b", agentSlot)
 	got := rows(t, s, Options{QueuedWaits: noWaits})
 	want := []string{
-		"gate d  queued 3m04s",
 		"a  implementer #1  running 3m04s",
 		"c  claimed by sync (pid 4242): -  held 3m04s",
-		"b  waiting: " + agentSlotText,
+		"b  " + agentSlotLine,
+		"gate d  queued 3m04s",
 	}
 	if strings.Join(lines(got), "\n") != strings.Join(want, "\n") {
 		t.Fatalf("lines:\n%s\nwant:\n%s", strings.Join(lines(got), "\n"), strings.Join(want, "\n"))
 	}
-	kinds := []Kind{KindCommand, KindAgent, KindOperation, KindWait}
+	kinds := []Kind{KindAgent, KindOperation, KindWait, KindCommand}
 	for i, r := range got {
 		if r.Kind != kinds[i] {
 			t.Errorf("row %d kind = %s, want %s", i, r.Kind, kinds[i])
@@ -140,7 +148,7 @@ func TestRowsListsEverySourceInKindOrder(t *testing.T) {
 	}
 }
 
-func TestRowsSortsByTaskWithinKind(t *testing.T) {
+func TestRowsSortsBlockedByTask(t *testing.T) {
 	s := openStore(t)
 	addTasks(t, s, "b", "a")
 	queue(t, s, store.CommandGate, "b")
@@ -296,7 +304,7 @@ func TestRowsCombinedCheckWaitNamesOtherTasks(t *testing.T) {
 	if len(got) != 1 || got[0].Kind != KindWait || got[0].State != store.TaskPublished || got[0].Dead || !got[0].Wait.Equal(w) {
 		t.Fatalf("rows = %+v, want one live wait row with the wait %+v", got, w)
 	}
-	want := "g1/a  waiting: waits for a combined check with g1/b, g1/c (both change a.go)"
+	want := "g1/a  until a combined check with g1/b, g1/c passes (both change a.go)"
 	if l := Line(got[0], now); l != want {
 		t.Fatalf("line = %q, want %q", l, want)
 	}
@@ -320,9 +328,9 @@ func TestRowsBlockedTaskWaitsOnBudgetOrOperator(t *testing.T) {
 		}
 	}
 	wantLines(t, s, waits.Options{},
-		"a  waiting: its budget",
-		"b  waiting: its budget",
-		"c  waiting: the operator: task budget cannot cover the tests",
+		"a  grant budget: mill task grant a",
+		"b  raise [budget.goal] of g1 in .mill/config.toml, then run: mill task retry b",
+		"c  blocked: task budget cannot cover the tests; resolve it, then run: mill task retry c",
 	)
 }
 
@@ -349,9 +357,9 @@ func TestRowsBlockedTaskNamesWhatClearsItWhenSelfClearing(t *testing.T) {
 	}
 	got := lines(rows(t, s, Options{QueuedWaits: noWaits}))
 	want := []string{
-		"a  waiting: clears when g1/x lands",
-		"b  waiting: the operator: verifier rejected the change twice",
-		"c  waiting: clears when the API and origin are reachable",
+		"a  blocked, clears when g1/x lands; to go on before that: mill task retry a",
+		"b  blocked: verifier rejected the change twice; resolve it, then run: mill task retry b",
+		"c  blocked, clears when the API and origin are reachable; to go on before that: mill task retry c",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -376,7 +384,7 @@ func TestRowsGateSlotClaimGivesOneWaitRow(t *testing.T) {
 			got = append(got, Line(r, now))
 		}
 	}
-	want := []string{"a  waiting: a gate slot", "b  waiting: " + agentSlotText}
+	want := []string{"a  until a gate slot is free", "b  " + agentSlotLine}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("wait lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -394,7 +402,7 @@ func TestRowsApprovedQueuedTaskHasWaitRow(t *testing.T) {
 	if _, err := s.RecordApprovalWait(ctx, "g1/a", 1, w); err != nil {
 		t.Fatal(err)
 	}
-	wantLines(t, s, waits.Options{}, "g1/a  waiting: publishes when g1/b lands; run `mill sync` after merging it")
+	wantLines(t, s, waits.Options{}, "g1/a  until g1/b lands")
 }
 
 func event(t *testing.T, s *store.Store, kind, id string, data any) {

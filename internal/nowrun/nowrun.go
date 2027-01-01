@@ -5,7 +5,6 @@ package nowrun
 import (
 	"context"
 	"fmt"
-	"sort"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
@@ -15,23 +14,24 @@ import (
 // Kind is what a row shows.
 type Kind string
 
-// The kinds of rows, in the order Rows lists them.
+// The kinds of rows.
 const (
+	KindHeader    Kind = "header"    // the header line of a group of rows; What is its text
 	KindCommand   Kind = "command"   // a queued or running command of the command queue
 	KindAgent     Kind = "agent"     // a running agent attempt
 	KindOperation Kind = "operation" // a claim a mill command holds on a task without a command
 	KindWait      Kind = "wait"      // a task that waits, with why
 )
 
-// kindOrder is the rank of each kind in the rows Rows returns.
-var kindOrder = map[Kind]int{KindCommand: 0, KindAgent: 1, KindOperation: 2, KindWait: 3}
-
 // Row is one thing that runs now or waits. TaskID is "" for a repository command. What is the
 // command kind (or, in the row after a running command, the step it is in), the agent role or
 // the claiming command; State is the command state, the
 // attempt ('#<n>'), the step of an operation or the status of a waiting task. Waits is why the
 // row waits, "" when it does not. Only a wait row has Wait, what its task waits on, and Dead,
-// whether nothing will end that wait; the Waits of a dead one says why.
+// whether nothing will end that wait; the Waits of a dead one says why. Position is the place, from
+// 1, of a queued command that waits only for a slot in the order they start, 0 in other rows.
+// Holder is "" when this process holds the command. Busy is whether something runs on the task of a
+// wait row, so the operator cannot act on it yet.
 type Row struct {
 	Kind   Kind
 	TaskID string
@@ -43,6 +43,9 @@ type Row struct {
 	Wait   store.Wait
 	PID    int
 	Since  time.Time
+
+	Position int
+	Busy     bool
 }
 
 // Options holds what Rows needs besides the store.
@@ -54,8 +57,9 @@ type Options struct {
 	Waits waits.Options
 }
 
-// Rows lists the command, agent, operation and wait rows of s's repository, sorted by kind
-// in that order, then by task id.
+// Rows lists the command, agent, operation and wait rows of s's repository by state: what runs,
+// what is queued for a slot, what waits and clears by itself, and what needs the operator. Each
+// group that has rows starts with a KindHeader row.
 func Rows(ctx context.Context, s *store.Store, o Options) ([]Row, error) {
 	commands, err := commandRows(ctx, s, o)
 	if err != nil {
@@ -78,12 +82,10 @@ func Rows(ctx context.Context, s *store.Store, o Options) ([]Row, error) {
 	out = append(out, agents...)
 	out = append(out, operations...)
 	out = append(out, waiting...)
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Kind != out[j].Kind {
-			return kindOrder[out[i].Kind] < kindOrder[out[j].Kind]
-		}
-		return out[i].TaskID < out[j].TaskID
-	})
+	out, err = arrange(ctx, s, out)
+	if err != nil {
+		return nil, fmt.Errorf("list running now rows: order: %w", err)
+	}
 	return out, nil
 }
 
@@ -93,12 +95,17 @@ const maxStepWidth = 80
 // Line is the one-line text of r at now.
 func Line(r Row, now time.Time) string {
 	switch r.Kind {
+	case KindHeader:
+		return r.What
 	case KindCommand:
 		task := r.TaskID
 		if task == "" {
 			task = "repo"
 		}
 		line := fmt.Sprintf("%s %s  %s %s", r.What, task, r.State, Elapsed(now.Sub(r.Since)))
+		if r.Position > 0 { // the header names the full class
+			return fmt.Sprintf("%d. %s", r.Position, line)
+		}
 		if r.Holder != "" {
 			line += "  holder " + r.Holder
 		}
@@ -119,10 +126,7 @@ func Line(r Row, now time.Time) string {
 		return fmt.Sprintf("%s  claimed by %s (pid %d): %s  held %s", r.TaskID, r.What, r.PID, step,
 			Elapsed(now.Sub(r.Since)))
 	case KindWait:
-		if r.Dead {
-			return fmt.Sprintf("%s  %s", r.TaskID, r.Waits)
-		}
-		return fmt.Sprintf("%s  waiting: %s", r.TaskID, r.Waits)
+		return fmt.Sprintf("%s  %s", r.TaskID, waitLine(r))
 	}
 	return fmt.Sprintf("%s  %s %s", r.TaskID, r.Kind, r.State)
 }
