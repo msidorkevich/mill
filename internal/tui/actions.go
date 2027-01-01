@@ -28,14 +28,11 @@ var actionVerbs = map[string]string{
 // no-ci item: its CI run never started.
 const republishKey = "U"
 
-// budgetBlockMark is in the block reason of a task its task budget blocks: `mill task grant`
-// gives it one more attempt.
-const budgetBlockMark = "task budget cannot cover"
-
-// budgetBlocked reports whether a task of status and reason is blocked by its task budget, so
-// the grant key (b) acts on it.
-func budgetBlocked(status, reason string) bool {
-	return status == store.TaskBlocked && strings.Contains(reason, budgetBlockMark)
+// budgetBlocked reports whether task id of status, blocked with clear, is blocked by its
+// task budget, so the grant key (b) acts on it: `mill task grant` gives it one more attempt. A
+// goal budget's block has the goal as its ref.
+func budgetBlocked(id, status string, clear *store.BlockClear) bool {
+	return status == store.TaskBlocked && clear != nil && clear.Kind == store.ClearBudget && clear.Ref == id
 }
 
 // selection is what the focused pane points at.
@@ -46,7 +43,8 @@ type selection struct {
 	// known is false when the task's status could not be read from the last poll.
 	known  bool
 	status string
-	reason string
+	// clear is what clears the blocked task, nil when nothing is recorded.
+	clear *store.BlockClear
 	// sentBack is true while the pending task waits after `mill review changes` sent it back.
 	sentBack bool
 	attempt  int // highest attempt number used (0 if none)
@@ -92,7 +90,7 @@ func (m *Model) selection() selection {
 	}
 	sel.loading = m.reading || m.pendingForce || (sel.item != nil && sel.item.GoalID != "" && !sel.goalOK)
 	if sel.task != "" {
-		sel.known, sel.status, sel.reason, sel.sentBack, sel.attempt = m.taskState(sel.task)
+		sel.known, sel.status, sel.clear, sel.sentBack, sel.attempt = m.taskState(sel.task)
 		sel.waiting = m.snap.Waiting[sel.task].What
 	}
 	return sel
@@ -109,20 +107,20 @@ func (m *Model) findGoal(id string) (store.Goal, bool) {
 
 // taskState looks the task up in the last poll: the goals' tasks, then the review queue (which
 // also lists standalone tasks).
-func (m *Model) taskState(id string) (known bool, status, reason string, sentBack bool, attempt int) {
+func (m *Model) taskState(id string) (known bool, status string, clear *store.BlockClear, sentBack bool, attempt int) {
 	for _, ts := range m.snap.Tasks {
 		for _, t := range ts {
 			if t.ID == id {
-				return true, t.Status, t.Reason, t.SentBack, t.Attempt
+				return true, t.Status, t.BlockClear, t.SentBack, t.Attempt
 			}
 		}
 	}
 	for _, t := range m.snap.Review {
 		if t.ID == id {
-			return true, t.Status, "", false, t.Attempts
+			return true, t.Status, nil, false, t.Attempts
 		}
 	}
-	return false, "", "", false, 0
+	return false, "", nil, false, 0
 }
 
 // loadingText is the refusal of an action on a goal the dashboard has not listed yet.
@@ -242,7 +240,7 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 		}
 		return false, sel.task, state + "; only a blocked, failed or sent-back task can be retried"
 	case "b":
-		if budgetBlocked(sel.status, sel.reason) {
+		if budgetBlocked(sel.task, sel.status, sel.clear) {
 			return true, sel.task, ""
 		}
 		if sel.status == store.TaskBlocked {

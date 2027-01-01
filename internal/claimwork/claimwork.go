@@ -278,7 +278,8 @@ func (w *Worker) BlockPublish(ctx context.Context, id string, attempt int, reaso
 // BlockRestack blocks t because its restack could not be done, recording the status it had
 // (or had before an earlier restack blocked it) so that a later sync retries the restack. A
 // task that landed or was dropped meanwhile is not blocked: BlockRestack returns a *GoneError.
-// A reason that names a host failure blocks nothing (hostFailed).
+// A reason that names a host failure blocks nothing (hostFailed). A budget recorded as what
+// clears t's earlier block is dropped; RecordBudget records the one of this block.
 func (w *Worker) BlockRestack(ctx context.Context, t store.Task, reason string) error {
 	if err := hostFailed(t.ID, reason); err != nil {
 		return err
@@ -297,6 +298,25 @@ func (w *Worker) BlockRestack(ctx context.Context, t store.Task, reason string) 
 		return fmt.Errorf("block %s (%s): %w", t.ID, reason, err)
 	}
 	w.blocked(t.ID, reason)
+	return w.RecordBudget(ctx, t, "")
+}
+
+// RecordBudget records that the block t just got waits for more budget of ref, a task or goal
+// id. With an empty ref no budget caused the block: a budget that t, as it was read before the
+// block, waited for is dropped, since a blocked task blocked again keeps its clear condition.
+func (w *Worker) RecordBudget(ctx context.Context, t store.Task, ref string) error {
+	var c store.BlockClear
+	if ref != "" {
+		c = store.BlockClear{Kind: store.ClearBudget, Ref: ref}
+	} else if t.BlockClear == nil || t.BlockClear.Kind != store.ClearBudget {
+		return nil
+	}
+	if err := w.Store.SetBlockClear(context.WithoutCancel(ctx), t.ID, c); err != nil {
+		if gerr := w.Gone(ctx, t.ID); gerr != nil {
+			return gerr
+		}
+		return fmt.Errorf("%s is blocked, but whether a budget clears the block was not recorded: %w; retry it by hand with `mill task retry %s`", t.ID, err, t.ID)
+	}
 	return nil
 }
 
@@ -318,7 +338,7 @@ func (w *Worker) Hold(ctx context.Context, t store.Task, fe *publish.FlakyGateEr
 		return fmt.Errorf("hold %s for its flaky gate (%s): %w", t.ID, fe.Reason, err)
 	}
 	w.blocked(t.ID, fe.Reason)
-	return nil
+	return w.RecordBudget(ctx, t, "")
 }
 
 // ReportHeld reports task id, which a publish held for a flaky gate (publish.FlakyHeld), as

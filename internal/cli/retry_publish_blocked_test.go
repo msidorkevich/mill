@@ -2,10 +2,12 @@ package cli
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -111,6 +113,27 @@ func TestRetryPublishBlockedStaysBlockedWhenTheMoveFails(t *testing.T) {
 			t.Errorf("attempts by role = %v, want no new implementer", n)
 		}
 	})
+}
+
+func TestRetryPublishBlockedRecordsTheBudgetThatStopsTheMove(t *testing.T) {
+	t.Parallel()
+	root, _, s := rtpRepo(t, `main\ntask\n`)
+	// The task budget does not cover the resolver of the move.
+	path := project.PathsAt(root).Config
+	cfg, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited := strings.Replace(string(cfg), "[budget.task]\nusd = 0.0\n", "[budget.task]\nusd = 0.01\n", 1)
+	if err := os.WriteFile(path, []byte(limited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := rtpRetry(t, root, "run", "g2", "--retry-blocked")
+	tk := rpbTask(t, s, "g2/a")
+	want := store.BlockClear{Kind: store.ClearBudget, Ref: "g2/a"}
+	if tk.Status != store.TaskBlocked || tk.PublishBlocked == 0 || tk.BlockClear == nil || *tk.BlockClear != want {
+		t.Errorf("g2/a = %s, mark %d, clear %+v, want publish-blocked with %+v: %s\n%s%s", tk.Status, tk.PublishBlocked, tk.BlockClear, want, tk.Reason, r.stdout, r.stderr)
+	}
 }
 
 func TestRetryPublishBlockedRecordsAFailureBeforeThePublish(t *testing.T) {

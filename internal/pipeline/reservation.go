@@ -39,6 +39,7 @@ func (p *Pipeline) reserve(role runner.Role, size string) (need budget.Limits, w
 type agentStart struct {
 	id     int64  // the running attempt; 0 when the agent must not run
 	stop   string // why the agent must not run: the budget, "interrupted" or an expired login
+	budget string // the task or goal whose budget does not cover the agent, when that is the stop
 	paused bool   // the run starts no more agents (ErrAgentsPaused)
 	waited bool   // the task waited for budget that running attempts reserved
 	reason string // the wait reason last shown
@@ -96,6 +97,10 @@ func (p *Pipeline) startAttempt(ctx context.Context, t store.Task, n int, role r
 		}
 		if st.stop, err = p.budgetBlockReason(ctx, t, role, d); err != nil {
 			return st, err
+		}
+		st.budget = t.ID
+		if d.Goal != "" {
+			st.budget = d.Goal
 		}
 		return st, nil
 	}

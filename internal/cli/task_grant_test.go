@@ -190,3 +190,34 @@ func TestTaskGrantRefusesATaskNotBlockedByItsBudget(t *testing.T) {
 		t.Errorf("grants = %+v, %v; want none", gs, err)
 	}
 }
+
+func TestTaskGrantDecidesByTheRecordedClearKind(t *testing.T) {
+	t.Parallel()
+	// The budgets cover an attempt, so only the recorded kind can make the grant apply.
+	const budgets = "[budget.attempt]\nusd = 1.0\n[budget.task]\nusd = 5.0\n"
+	for _, tc := range []struct {
+		name, reason string
+		clear        store.BlockClear
+		code         int
+	}{
+		{"task budget, any reason", "worded differently", store.BlockClear{Kind: store.ClearBudget, Ref: "g1/a"}, ExitOK},
+		{"goal budget", "task budget cannot cover another attempt", store.BlockClear{Kind: store.ClearBudget, Ref: "g1"}, ExitError},
+		{"another cause", "task budget cannot cover another attempt", store.BlockClear{Kind: store.ClearOperator}, ExitError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := grantRepo(t, budgets)
+			s := openTestStore(t, root)
+			if err := s.BlockWithClear(context.Background(), "g1/a", tc.reason, tc.clear); err != nil {
+				t.Fatal(err)
+			}
+			r := grantRun(t, root, "", "task", "grant", "g1/a")
+			if r.code != tc.code {
+				t.Fatalf("grant = %+v, want exit %d", r, tc.code)
+			}
+			if tc.code == ExitError && !strings.Contains(r.stderr, "is blocked, but not by its budget") {
+				t.Errorf("stderr = %q, want the refusal", r.stderr)
+			}
+		})
+	}
+}

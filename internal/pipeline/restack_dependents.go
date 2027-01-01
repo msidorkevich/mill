@@ -283,7 +283,7 @@ func (p *Pipeline) restackDepsClaimed(ctx context.Context, parent store.Task, id
 	var failed string
 	resolver := func(ctx context.Context, stop fanin.Stop) error {
 		p.logf("%s: restack stopped %s on conflicts in %s; running the resolver", id, stop.Step, strings.Join(stop.Files, ", "))
-		if failed = p.restackDepsResolve(ctx, dt, br.Worktree, stop, baseCommits); failed != "" {
+		if failed, _ = p.restackDepsResolve(ctx, dt, br.Worktree, stop, baseCommits); failed != "" {
 			return errors.New(failed)
 		}
 		return nil
@@ -347,6 +347,7 @@ func (p *Pipeline) restackDepsClaimed(ctx context.Context, parent store.Task, id
 // restackDepsFailure is a failed step of the check of a restack the resolver changed.
 type restackDepsFailure struct {
 	step, detail string
+	budgetRef    string // the task or goal whose budget stopped the step, when a budget did
 }
 
 // restackDepsCheck runs the gate of dependent dt at br's head (its new, recorded head), then
@@ -364,12 +365,12 @@ func (p *Pipeline) restackDepsCheck(ctx context.Context, dt store.Task, br store
 	if flaky == nil && !g.Passed {
 		return &restackDepsFailure{step: "the gate", detail: "it failed after the resolution: " + restackDepsFailedCommands(g)}, nil
 	}
-	v, stop, err := p.Verify(WithAttemptOrigin(ctx, store.OriginResolve), dt.ID)
+	v, stop, err := p.VerifyHead(WithAttemptOrigin(ctx, store.OriginResolve), dt.ID)
 	switch {
 	case err != nil:
 		return &restackDepsFailure{step: "the verifier", detail: err.Error()}, nil
-	case stop != "":
-		return &restackDepsFailure{step: "the verifier", detail: "it stopped: " + stop}, nil
+	case stop.Reason != "":
+		return &restackDepsFailure{step: "the verifier", detail: "it stopped: " + stop.Reason, budgetRef: stop.BudgetRef}, nil
 	case v.Verdict != "pass":
 		return &restackDepsFailure{step: "the verifier", detail: fmt.Sprintf("verdict %s: %s", v.Verdict, strx.OneLine(v.Summary))}, nil
 	}
@@ -391,8 +392,9 @@ func restackDepsFailedCommands(g gate.Result) string {
 }
 
 // restackDepsUndo puts dependent dt's branch back at old (in git and the store) after step f
-// of the check of its restack onto tg failed, and blocks it as a restack block. It returns
-// why the dependent was not restacked, which the caller logs.
+// of the check of its restack onto tg failed, and blocks it as a restack block, recording
+// the budget that clears it when one stopped the check. It returns why the dependent was not
+// restacked, which the caller logs.
 func (p *Pipeline) restackDepsUndo(ctx context.Context, parent, dt store.Task, old store.Branch, tg fanin.Target, f restackDepsFailure) string {
 	if err := restore.Worktree(context.WithoutCancel(ctx), old, restore.Options{Store: p.Store}); err != nil {
 		return fmt.Sprintf("the restack failed its check at %s (%s) and putting the branch back at %s failed: %v; reset %s to %s by hand and run `mill task rebase %s`",
@@ -402,6 +404,11 @@ func (p *Pipeline) restackDepsUndo(ctx context.Context, parent, dt store.Task, o
 		parent.ID, strx.ShortN(tg.BaseSHA, 10), f.step, f.detail)
 	if err := p.Store.BlockRestack(context.WithoutCancel(ctx), dt.ID, dt.Status, reason); err != nil {
 		return fmt.Sprintf("%s; blocking it failed: %v", reason, err)
+	}
+	if f.budgetRef != "" {
+		if err := p.recordBlockClear(ctx, dt.ID, Outcome{budgetRef: f.budgetRef}); err != nil {
+			return fmt.Sprintf("it is blocked: %s; %v", reason, err)
+		}
 	}
 	return "it is blocked: " + reason
 }
@@ -465,33 +472,34 @@ func restackDepsPreflight(ctx context.Context, br store.Branch) (string, error) 
 }
 
 // restackDepsResolve runs the resolver on the conflicts of stop in worktree wt of task t. It
-// returns why they are not resolved, or "".
-func (p *Pipeline) restackDepsResolve(ctx context.Context, t store.Task, wt string, stop fanin.Stop, baseCommits []prompt.BaseCommit) string {
+// returns why they are not resolved, or "", and the task or goal whose budget does not cover
+// the resolver, when that is why.
+func (p *Pipeline) restackDepsResolve(ctx context.Context, t store.Task, wt string, stop fanin.Stop, baseCommits []prompt.BaseCommit) (why, budgetRef string) {
 	in := prompt.ResolverInput{Task: t.Spec, BaseCommits: baseCommits, Onto: stop.Onto,
 		NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint}
 	for _, f := range stop.Files {
 		h, err := gitx.ConflictHunks(ctx, wt, f)
 		if err != nil {
-			return "reading the conflicts failed: " + err.Error()
+			return "reading the conflicts failed: " + err.Error(), ""
 		}
 		in.Conflicts = append(in.Conflicts, prompt.ConflictFile{Path: f, Hunks: h})
 	}
 	out, err := p.Resolve(ctx, t.ID, in, wt)
 	if err != nil {
-		return "the resolver failed: " + err.Error()
+		return "the resolver failed: " + err.Error(), ""
 	}
 	if out.Stop != "" {
-		return "the resolver stopped: " + out.Stop
+		return "the resolver stopped: " + out.Stop, out.BudgetRef
 	}
 	if out.Reason != "" {
-		return out.Reason
+		return out.Reason, ""
 	}
 	left, err := gitx.HasConflictMarkers(ctx, wt, stop.Files)
 	if err != nil {
-		return "checking the resolution failed: " + err.Error()
+		return "checking the resolution failed: " + err.Error(), ""
 	}
 	if len(left) > 0 {
-		return "conflict markers are left in " + strings.Join(left, ", ")
+		return "conflict markers are left in " + strings.Join(left, ", "), ""
 	}
-	return ""
+	return "", ""
 }
