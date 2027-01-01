@@ -13,6 +13,9 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
+// waitingForReachable is the wait reason shown for a task while the run is held.
+const waitingForReachable = "waiting for the API and origin to be reachable"
+
 const unreachReason = "unreachable: getaddrinfo ENOTFOUND api.anthropic.com; mill resumes once the API and origin can be reached"
 
 // unreachFake wraps the fake runner: the next runs of a task listed in unreach end unreachable
@@ -120,8 +123,8 @@ func TestUnreachableHoldsStartsUntilReachThenRunsTaskAgain(t *testing.T) {
 		if !ok || h.Kind != store.RunHoldUnreachable || h.What != unreachReason || h.PID == 0 {
 			t.Errorf("Reach call %d: run hold = %+v, %v; want an unreachable hold", calls, h, ok)
 		}
-		if got := status(t, s, b); got.Status != store.TaskPending || got.WaitReason != WaitReachable {
-			t.Errorf("Reach call %d: b = %s, wait reason %q; want pending waiting %q", calls, got.Status, got.WaitReason, WaitReachable)
+		if got := status(t, s, b); got.Status != store.TaskPending || got.WaitReason != waitingForReachable {
+			t.Errorf("Reach call %d: b = %s, wait reason %q; want pending waiting %q", calls, got.Status, got.WaitReason, waitingForReachable)
 		}
 		if n := u.runsOf(b); n != 0 {
 			t.Errorf("Reach call %d: b ran %d times while held", calls, n)
@@ -193,7 +196,7 @@ func TestUnreachableHoldLetsRunningTaskFinish(t *testing.T) {
 	ch, ended := swsRunAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond, Options: Options{RepoDir: root, Reach: reach}})
 	testenv.EventuallyUntil(t, "the hold to begin and c to wait for it", func() bool {
 		_, ok := runHold(t, s, root)
-		return ok && status(t, s, c).WaitReason == WaitReachable
+		return ok && status(t, s, c).WaitReason == waitingForReachable
 	}, ended)
 	if n := u.runsOf(c); n != 0 {
 		t.Fatalf("c ran %d times while held", n)

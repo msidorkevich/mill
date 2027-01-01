@@ -13,6 +13,9 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
+// waitingForHost is the wait reason shown for a task while the run is held.
+const waitingForHost = "waiting for the host to work"
+
 const hostReason = "host: herdr pane closed"
 
 // hostFake wraps the fake runner: the next runs of a task listed in fail end with a host
@@ -128,8 +131,8 @@ func TestHostHoldCheckFailingHoldsStartsUntilItPasses(t *testing.T) {
 		if !ok || hold.Kind != store.RunHoldHost || hold.What != "herdr: server not running" || hold.PID == 0 {
 			t.Errorf("HostCheck call %d: run hold = %+v, %v; want a host hold", calls, hold, ok)
 		}
-		if got := status(t, s, b); got.Status != store.TaskPending || got.WaitReason != WaitHost {
-			t.Errorf("HostCheck call %d: b = %s, wait reason %q; want pending waiting %q", calls, got.Status, got.WaitReason, WaitHost)
+		if got := status(t, s, b); got.Status != store.TaskPending || got.WaitReason != waitingForHost {
+			t.Errorf("HostCheck call %d: b = %s, wait reason %q; want pending waiting %q", calls, got.Status, got.WaitReason, waitingForHost)
 		}
 		if got := status(t, s, a); got.Status != store.TaskBlocked || got.Reason != hostReason {
 			t.Errorf("HostCheck call %d: a = %s %q; want blocked by the host", calls, got.Status, got.Reason)
@@ -280,7 +283,7 @@ func TestHostHoldRunningTaskFinishesWhileHeld(t *testing.T) {
 	ch, ended := swsRunAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond, Options: Options{RepoDir: root, HostCheck: check}})
 	testenv.EventuallyUntil(t, "the hold to begin and c to wait for it", func() bool {
 		hold, ok := runHold(t, s, root)
-		return ok && hold.Kind == store.RunHoldHost && status(t, s, c).WaitReason == WaitHost
+		return ok && hold.Kind == store.RunHoldHost && status(t, s, c).WaitReason == waitingForHost
 	}, ended)
 	if n := h.runsOf(c); n != 0 {
 		t.Fatalf("c ran %d times while held", n)

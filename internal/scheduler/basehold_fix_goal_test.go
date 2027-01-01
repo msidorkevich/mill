@@ -85,13 +85,13 @@ func TestBaseHoldFixGoalIsDecidedOncePerHead(t *testing.T) {
 	st := &runState{}
 	base := redBase(baseHead, store.BaseCICheck{Name: "lint"})
 	tk := status(t, s, fix)
-	if got := sch.baseHeldReason(context.Background(), st, &base, tk); got != "" {
-		t.Fatalf("wait reason = %q, want none", got)
+	if got := sch.baseHeldWait(context.Background(), st, &base, tk); !got.IsZero() {
+		t.Fatalf("wait = %+v, want none", got)
 	}
 	// A second read of the closed store would fail and hold the task.
 	s.Close()
-	if got := sch.baseHeldReason(context.Background(), st, &base, tk); got != "" {
-		t.Errorf("wait reason at the same head = %q, want none\n%s", got, out)
+	if got := sch.baseHeldWait(context.Background(), st, &base, tk); !got.IsZero() {
+		t.Errorf("wait at the same head = %+v, want none\n%s", got, out)
 	}
 }
 
@@ -116,9 +116,9 @@ func TestBaseHoldFixGoalLookupFailureDecidesByReach(t *testing.T) {
 				return reach.Result{Packages: []string{tc.pkg}}, nil
 			}}}}
 			base := redBase(baseHead, namedCheck(store.BaseCITest{Pkg: "example.com/m/internal/a", Name: "TestA"}))
-			got := sch.baseHeldReason(context.Background(), st, &base, tk)
-			if held := strings.HasPrefix(got, store.BaseRedWaitPrefix); held != tc.held {
-				t.Errorf("wait reason = %q, want held %t", got, tc.held)
+			got := sch.baseHeldWait(context.Background(), st, &base, tk)
+			if held := got.Kind == store.WaitBaseRed; held != tc.held {
+				t.Errorf("wait = %+v, want held %t", got, tc.held)
 			}
 			if want := fix + ": cannot tell whether its goal is a flaky-fix goal"; !strings.Contains(out.String(), want) {
 				t.Errorf("log = %q, want it to contain %q", out, want)
