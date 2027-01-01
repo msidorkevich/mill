@@ -1514,9 +1514,9 @@ list them (see the GUIDE's [TUI](GUIDE.md#tui) and `mill goal show`). The CI act
 
 ### Wait reasons (`wait_reason`)
 
-`wait_reason` is set on a ready pending task (all its dependencies are done: verified, published or
-landed) that a scheduler poll looked at and did not start. The scheduler clears it when the task
-starts or its status changes. The texts are:
+`wait_reason` is set on a pending task that a scheduler poll looked at and did not start: a ready
+task (all its dependencies are done: verified, published or landed), or a task waiting for a dependency
+that is being redone. The scheduler clears it when the task starts or its status changes. The texts are:
 
 - `waiting: shares <glob> with <task> (running)`: the task's `owns` overlap a running task's files.
 - `waiting: CI fix of <task> takes the next agent slot`: a queued or claimed `ci-fix` keeper item for
@@ -1533,10 +1533,26 @@ starts or its status changes. The texts are:
   so `mill watch` shows `waiting: base branch red: ...`. The scheduler clears it when the base is no
   longer red. The hold rule is in the GUIDE, under Base branch CI.
 
-A pending task whose dependencies are not done records no reason: the task tree shows `+ waits for
+- `waiting for <goal/task> to be published again` (for example `waiting for g1/a to be published again`):
+  a dependency of the pending task was done before and is being redone, such as a parent sent back by
+  `mill review changes`. `<goal/task>` is that dependency. The task starts once it is done again.
+  The same text is recorded when a step before the task's start failed while a parent or a more distant
+  ancestor was pending or running again; `<goal/task>` is then that task. The step is held, not blocked:
+  the task stays pending and its step runs again once that task is done again, with no `--retry-blocked`.
+  The Guide describes it in the paragraph "A child of a parent that is redone", under the stacked tasks.
+
+A pending task whose dependencies are not done records no reason, unless one of them was done before
+(see `waiting for <goal/task> to be published again` above): the task tree shows `+ waits for
 <dep>`. A task whose next agent runs on a runner held by a usage limit or an expired login records no
 reason either. While a gate waits for the machine load the scheduler starts no agent and records no
 reason; the gate's phase is `waiting for load` (see [Gate load wait](#gate-load-wait)).
+
+A blocked task is listed among the running-now rows of `mill watch` and `mill needs` too, as `<task>  waiting: <why>`.
+When the block clears by itself (its `block_clear` kind is `task-lands`, `goal-lands`, `reachable`,
+`base-moved`, `host-works`, `slept` or `ci-green`), `<why>` is the phrase that says what clears it: for
+example `waiting: clears when g1/x lands`, `waiting: clears when the API and origin are reachable` or
+`waiting: clears when CI at <sha8> passes`. Only a block the operator clears reads `waiting: the operator:
+<reason>`, and a block of the task budget reads `waiting: its budget`.
 
 `wait_reason` is shown by `mill watch` (`<task>  waiting: <reason>`), by `mill goal show` (the task's
 `waiting` text, or the reason of its approval when it is approved), by the dashboard's Tasks row and
@@ -1784,8 +1800,8 @@ field is omitted when it is 0. Any other status change clears it.
 A scope request is a finding that asks for work after planning: an `operator` request (`mill review
 changes`), a `merge-check` finding and a `ci` finding. mill sends the requests recorded since the
 task's last landing, oldest first, to every later implementer and verifier of the task, followed by
-the verifier findings of the most recent failed verdict. The rules for when a request stops being
-sent:
+the blocking verifier findings of the most recent failed verdict (follow-ups are not sent). The rules
+for when a request stops being sent:
 
 - **Addressed.** An operator or merge-check request is no longer sent once a verdict that passed is
   recorded for an attempt that started after the request was recorded: that attempt ran with the
@@ -1864,6 +1880,16 @@ them:
   `running: gate g1/b`). A claimed CI fix that has not started is `waiting: CI fixer for g1/a`, with its
   waiting note in parentheses when it has one. A `keeper` item with a step has `keeper_step` set; one with only queued or
   running work has `keeper_work` alone.
+
+**Verifier findings.** The verifier's output gives each finding `blocking` (a required boolean): true when an
+acceptance criterion is not met or the change has a bug, false for anything else worth doing later. Only a
+blocking finding fails a verdict. A finding with `blocking: false` is a follow-up, and mill's stored copy
+of it carries `non_blocking: true` (omitted when false) on each `findings[]` of `mill/task@1` and on each
+`verdict.findings[]` of `mill/review@1`. `mill/goal@1` has `follow_ups`, never null: the follow-ups of the
+goal's tasks in task order (oldest first within a task), each `{task_id, attempt, file, line, issue, at}`. `attempt` is the latest
+attempt that reported the finding, `at` is the time of that attempt's `verifier-follow-up` event (RFC 3339),
+and `file` and `line` are omitted when empty or 0. A finding that several attempts reported is listed once.
+The field sets are pinned by `internal/cli/testdata/json-documents.golden`.
 
 **Base conflicts.** `mill sync --json` carries `conflicting` and `mill keep --json` carries it as
 `keeper.sync.conflicting`: a list, omitted when empty, of the published tasks that conflict with
@@ -1964,7 +1990,8 @@ it, as `mill task retry` does. The grant is the attempt budget of the task's siz
 - the attempt budget of the task's size is unlimited, so there is nothing to grant.
 
 On success it prints `Granted <task> <limits> (one more <size> attempt); ...` followed by what the
-retry did (for example `retrying: back to pending. Next: ...`) and exits 0. When the grant was
+retry did (for example `retrying: back to pending. Next: ...`) and exits 0. A running `mill run` that waits on the goal for the operator picks the granted task up, with
+no restart and no `--retry-blocked`. When the grant was
 recorded but the retry failed, the error says so and to run `mill task retry <task>`.
 
 The dashboard key `b` runs it (origin `dashboard`) for the selected task, or in the task detail.
@@ -2235,6 +2262,17 @@ and sync sections of the guide):
   blocked when the next sync finds the same. Its data: `parent` (the parent task), `parent_ref` (the
   parent's published review branch), `base` (the base branch) and `base_sha` (the tip of the fetched base).
 
+Two more kinds describe verifier findings and rebases:
+
+- `verifier-follow-up` (scope `task`) is written when a verdict has non-blocking findings (see
+  [Versioned JSON documents](#versioned-json-documents)), after its `task-verdict` event. Its data:
+  `attempt` (the attempt that reported them) and `findings` (the non-blocking findings, each with
+  `non_blocking: true`). A task's follow-ups are the `verifier-follow-up` events of the task.
+- `task-rebased` (scope `task`) is also written when the branch is moved onto the current tip of its base
+  before its gate (the paragraph "Rebase before the gate" in the Guide's Goal workflow).
+  Its data: `old_start` and `new_start` (the branch's starting point before and after the move) and `onto`
+  (the base moved onto).
+
 `run-died` (scope `goal`) is written when a `mill run` is found dead: its pid is gone but its lock
 was left behind. It is written once per dead run and goal; a later check of the same run writes
 nothing. Its data: `run_id` (the run's id from the lock file), `pid`, `goals` (the goals the run
@@ -2363,7 +2401,7 @@ and the uncounted attempts paragraph of the Guide's plans and goals section):
   operation left halfway was aborted first; omitted otherwise). The next implementer attempt gets the newest
   saved patch in its prompt (see the implementer prompt in the Guide).
 - `attempt-uncounted` says an attempt does not count toward `max_attempts`. It is written after a failing
-  verdict whose verifier findings are all new (none repeats a verifier finding of an earlier attempt, by the
+  verdict whose blocking verifier findings are all new (none repeats a verifier finding of an earlier attempt, by the
   repeat rule in the Guide), at most `max_attempts` times per run. Its data: `attempt` (the attempt number)
   and `reason` (for example `all 2 verifier finding(s) are new; none repeats a finding of attempts 1-2`).
 
