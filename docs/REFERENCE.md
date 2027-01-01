@@ -134,7 +134,7 @@ means off.
 | --- | --- | --- |
 | `test_reports` | globs of report files, relative to the worktree (`**` allowed) | the gate, after each gate command ([Test reports](#test-reports)) |
 | `narrow_check` | the command agents run to check only what they changed | the planner and implementer prompts |
-| `verify_hint` | how the verifier should verify the project's changes | the verifier prompt |
+| `verify_hint` | how the implementer should verify the project's changes | the implementer, fixer and resolver prompts (the "Run these before you finish" section) |
 | `broad_checks` | rules (`pattern`, optional `except` regexps) matching commands that check the whole project | `mill plan` and `mill plan show` warn about a task check that matches while `check_cmd` already covers it |
 | `covering_checks` | rules (`pattern`, optional `except`) matching commands that cover a task's checks | the same plan warning: a `check_cmd` that matches covers the task checks |
 | `rerun` | one table: `match` (a regexp with a named group `args`), optional `except`, and `cmd`, a template with `{tests}` and `{args}`; optional `test`, a per-test template with `{test}`, and `module`, a per-module template with `{module}`; optional `stress`, a template with `{tests}` that runs the named tests while the machine is overloaded (gate re-runs do not use it) | the task gate's triage (re-run and base check), the publish, sync and keeper restack gates' re-run, and `mill keep`, to re-run only the failed tests of a command; `stress` runs the named tests under load |
@@ -152,7 +152,9 @@ paths that the owns check, gate reuse and the dirty and unchanged-worktree check
 **Built-in profiles.** `internal/profile` embeds two profiles, `go.toml` and `gradle.toml`. Each is
 a plain list of top-level config keys:
 
-- `go` sets `narrow_check` (`go test -run 'TestName' ./pkg/`), `verify_hint`, `broad_checks` and
+- `go` sets `narrow_check` (`go test -run 'TestName' ./pkg/`), `verify_hint` (build, vet and test the
+  changed packages, and run `go test` without `-count=1` so unchanged packages come from the test
+  cache; `-count` is for checking whether a test is flaky), `broad_checks` and
   `covering_checks` (a whole `go test`, `go test ./...` or `make check`), `rerun` (re-run a
   `go test` command with `-run` over the failed tests) and `skip_patterns` (`t.Skip`, `t.Skipf`,
   `t.SkipNow` in `*_test.go`), and `agent_env` (`GOFLAGS=-p=2`, which caps how many packages
