@@ -104,6 +104,72 @@ func TestGoTestExcerptShowsOutputOfNamedFailures(t *testing.T) {
 	}
 }
 
+// verboseFailures is the output of go test -v for tests with subtests, parallel tests and
+// tests that print.
+const verboseFailures = `=== RUN   TestGood
+    a_test.go:3: fine
+--- PASS: TestGood (0.00s)
+=== RUN   TestBad
+plain
+    a_test.go:4: bad
+        second line
+=== RUN   TestBad/sub
+    a_test.go:5: sub bad
+=== RUN   TestBad/ok
+    a_test.go:6: sub ok
+=== NAME  TestBad
+    a_test.go:7: after subs
+--- FAIL: TestBad (0.00s)
+    --- FAIL: TestBad/sub (0.00s)
+    --- PASS: TestBad/ok (0.00s)
+=== RUN   TestP1
+=== PAUSE TestP1
+=== RUN   TestP2
+=== PAUSE TestP2
+=== CONT  TestP1
+    a_test.go:9: p1
+=== CONT  TestP2
+    a_test.go:10: p2
+=== NAME  TestP1
+noeol    a_test.go:9: p1 again
+--- FAIL: TestP1 (0.00s)
+=== NAME  TestP2
+    a_test.go:10: p2 bad
+--- FAIL: TestP2 (0.00s)
+FAIL
+FAIL	example.com/v	0.004s
+=== RUN   TestP1
+    a_test.go:3: passes here
+--- PASS: TestP1 (0.00s)
+PASS
+ok  	example.com/w	0.004s
+FAIL
+`
+
+func TestGoTestExcerptShowsOutputStreamedBeforeTheFailLine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, want string }{
+		{"TestBad", "--- FAIL: TestBad (0.00s)\n    a_test.go:4: bad\n        second line\n    a_test.go:7: after subs"},
+		{"TestBad/sub", "    --- FAIL: TestBad/sub (0.00s)\n    a_test.go:5: sub bad"},
+		{"TestP1", "--- FAIL: TestP1 (0.00s)\n    a_test.go:9: p1\nnoeol    a_test.go:9: p1 again"},
+		{"TestP2", "--- FAIL: TestP2 (0.00s)\n    a_test.go:10: p2\n    a_test.go:10: p2 bad"},
+		{"TestGood", ""},
+	} {
+		if got := GoTestExcerpt(verboseFailures, []string{tc.name}, 100); got != tc.want {
+			t.Errorf("%s: excerpt = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestGoTestExcerptKeepsTheMessageOfATestThatPrintsALot(t *testing.T) {
+	t.Parallel()
+	output := "=== RUN   TestA\n" + strings.Repeat("printed\n", 200) + "    a_test.go:5: boom\n--- FAIL: TestA (0.00s)\nFAIL\nFAIL\tx/a\t0.01s\n"
+	want := "--- FAIL: TestA (0.00s)\n    a_test.go:5: boom"
+	if got := GoTestExcerpt(output, []string{"TestA"}, 10); got != want {
+		t.Errorf("excerpt = %q, want %q", got, want)
+	}
+}
+
 func TestGoTestExcerptCapsTotalLines(t *testing.T) {
 	t.Parallel()
 	output := "--- FAIL: TestA (0.00s)\n    one\n    two\n--- FAIL: TestB (0.00s)\n    three\nFAIL\n"

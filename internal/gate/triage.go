@@ -427,8 +427,16 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 		ro.NarrowFirst = 0
 		ro.Cmds = narrowCmds(tr.Narrow, g, failed, nil)
 		ro.LogDir = filepath.Join(opts.LogDir, "rerun")
-		rr := restoreCmds(Run(ctx, ro), triageCmdsAt(g, failed))
-		if err := triageLeftovers(ctx, leftovers, "triage rerun", rr); err != nil {
+		var covered [][]CmdResult
+		for _, i := range failed {
+			covered = append(covered, []CmdResult{g.Commands[i]})
+		}
+		var rr Result
+		err := AnnounceRerun(ctx, ro, RerunStep(covered), func(ao Options) error {
+			rr = restoreCmds(Run(ctx, ao), triageCmdsAt(g, failed))
+			return triageLeftovers(ctx, leftovers, "triage rerun", rr)
+		})
+		if err != nil {
 			return out, err
 		}
 		if ctx.Err() != nil {
@@ -466,8 +474,16 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 			// Two runs failing on different tests say nothing yet: a third run decides.
 			ro.Cmds = narrowCmds(tr.Narrow, g, disjoint, second)
 			ro.LogDir = filepath.Join(opts.LogDir, "rerun2")
-			r3 := restoreCmds(Run(ctx, ro), triageCmdsAt(g, disjoint))
-			if err := triageLeftovers(ctx, leftovers, "triage rerun 2", r3); err != nil {
+			covered = nil
+			for _, i := range disjoint {
+				covered = append(covered, []CmdResult{g.Commands[i], second[i]})
+			}
+			var r3 Result
+			err := AnnounceRerun(ctx, ro, RerunStep(covered), func(ao Options) error {
+				r3 = restoreCmds(Run(ctx, ao), triageCmdsAt(g, disjoint))
+				return triageLeftovers(ctx, leftovers, "triage rerun 2", r3)
+			})
+			if err != nil {
 				return out, err
 			}
 			if ctx.Err() != nil {

@@ -73,11 +73,13 @@ func Run(ctx context.Context, req gate.Request, rerun bool, rule *config.RerunRu
 func rerunFailing(ctx context.Context, req gate.Request, g gate.Result, rule *config.RerunRule) (Rerun, error) {
 	r := Rerun{Tests: map[string][]string{}}
 	var cmds []string
+	var covered [][]gate.CmdResult
 	for _, cr := range g.Commands {
 		if cr.Passed() {
 			continue
 		}
 		r.Commands = append(r.Commands, cr.Cmd)
+		covered = append(covered, []gate.CmdResult{cr})
 		tests, ok, err := gate.FailedTests(cr)
 		if err != nil || !ok {
 			cmds = append(cmds, cr.Cmd)
@@ -98,7 +100,11 @@ func rerunFailing(ctx context.Context, req gate.Request, g gate.Result, rule *co
 	opts := req.Options
 	opts.Cmds = cmds
 	opts.LogDir = filepath.Join(opts.LogDir, "rerun")
-	out, err := gate.Check(ctx, gate.Request{Options: opts, Now: req.Now, Leftovers: req.Leftovers, Record: req.Record})
+	var out gate.Outcome
+	err := gate.AnnounceRerun(ctx, opts, gate.RerunStep(covered), func(ao gate.Options) (err error) {
+		out, err = gate.Check(ctx, gate.Request{Options: ao, Now: req.Now, Leftovers: req.Leftovers, Record: req.Record})
+		return err
+	})
 	if err != nil {
 		return r, err
 	}
