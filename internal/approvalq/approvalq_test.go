@@ -57,6 +57,36 @@ func writeCommit(t *testing.T, dir, name, content, msg string) string {
 	return git(t, dir, "rev-parse", "HEAD")
 }
 
+// approvalqTmpl is the repository setup starts from: work repository root on main with one
+// commit, pushed to the bare remote.git that is its origin.
+var approvalqTmpl = testenv.NewRepoTemplate(func(dir string) error {
+	root, bare := filepath.Join(dir, "root"), filepath.Join(dir, "remote.git")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".mill/\n"), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", ".gitignore"},
+		{"add", "base.txt"},
+		{"commit", "-q", "-m", "init"},
+		{"init", "-q", "--bare", bare},
+		{"remote", "add", "origin", bare},
+		{"push", "-q", "origin", "main"},
+	} {
+		if _, err := gitx.Run(context.Background(), root,
+			append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+})
+
 // setup creates a repo with a bare remote and a goal with task a and task b stacked on a, both
 // verified at attempt 1 with a green gate and no approval. publishMode is the publish key.
 func setup(t *testing.T, publishMode string) *env {
@@ -65,17 +95,9 @@ func setup(t *testing.T, publishMode string) *env {
 		t.Skip("git not installed")
 	}
 	ctx := context.Background()
-	root, _ := filepath.EvalSymlinks(t.TempDir())
-	git(t, root, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".mill/\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, root, "add", ".gitignore")
-	base := writeCommit(t, root, "base.txt", "base\n", "init")
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	git(t, root, "init", "-q", "--bare", bare)
-	git(t, root, "remote", "add", "origin", bare)
-	git(t, root, "push", "-q", "origin", "main")
+	repos := approvalqTmpl.Copy(t)
+	root, bare := filepath.Join(repos, "root"), filepath.Join(repos, "remote.git")
+	base := git(t, root, "rev-parse", "HEAD")
 
 	paths := project.PathsAt(root)
 	if err := os.MkdirAll(paths.Runs, 0o755); err != nil {

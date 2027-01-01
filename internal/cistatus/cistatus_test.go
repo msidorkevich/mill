@@ -32,6 +32,7 @@ func TestMain(m *testing.M) {
 	if err := testenv.DisableLoadWait(); err != nil {
 		panic(err)
 	}
+	storetest.UseTemplate()
 	os.Exit(m.Run())
 }
 
@@ -68,20 +69,46 @@ func ciCommit(t *testing.T, dir, name, msg string) string {
 	return ciGit(t, dir, "rev-parse", "HEAD")
 }
 
+// cistatusTmpl is the repository the setup starts from: work repository root on main with one
+// commit, pushed to the bare remote.git that is its origin.
+var cistatusTmpl = testenv.NewRepoTemplate(func(dir string) error {
+	root, bare := filepath.Join(dir, "root"), filepath.Join(dir, "remote.git")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, "README"), []byte("README\n"), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", "README"},
+		{"commit", "-q", "-m", "init"},
+		{"init", "-q", "--bare", bare},
+		{"remote", "add", "origin", bare},
+		{"push", "-q", "origin", "main"},
+	} {
+		if _, err := gitx.Run(context.Background(), root,
+			append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+})
+
 // ciSetup makes a repo with a bare remote and goal g1 with independent verified tasks a, b
 // and c, and a status hook that records the task it runs for and prints the task's
 // scripted JSON (failing when there is none).
 func ciSetup(t *testing.T) *ciEnv {
 	t.Helper()
 	ctx := context.Background()
-	e := &ciEnv{t: t, root: t.TempDir(), scripts: t.TempDir(), now: time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)}
+	e := &ciEnv{t: t, scripts: t.TempDir(), now: time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)}
 	e.calls = filepath.Join(e.scripts, "calls")
-	ciGit(t, e.root, "init", "-q", "-b", "main")
-	base := ciCommit(t, e.root, "README", "init")
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	ciGit(t, e.root, "init", "-q", "--bare", bare)
-	ciGit(t, e.root, "remote", "add", "origin", bare)
-	ciGit(t, e.root, "push", "-q", "origin", "main")
+	repos := cistatusTmpl.Copy(t)
+	e.root = filepath.Join(t.TempDir(), "root") // unresolved, as t.TempDir returns it
+	if err := os.Rename(filepath.Join(repos, "root"), e.root); err != nil {
+		t.Fatal(err)
+	}
+	base := ciGit(t, e.root, "rev-parse", "HEAD")
 
 	paths := project.PathsAt(e.root)
 	if err := os.MkdirAll(paths.MillDir, 0o755); err != nil {

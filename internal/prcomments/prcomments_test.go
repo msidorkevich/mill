@@ -32,6 +32,7 @@ func TestMain(m *testing.M) {
 	if err := testenv.DisableLoadWait(); err != nil {
 		panic(err)
 	}
+	storetest.UseTemplate()
 	os.Exit(m.Run())
 }
 
@@ -68,20 +69,46 @@ func prcPollCommit(t *testing.T, dir, name string) string {
 	return prcPollGit(t, dir, "rev-parse", "HEAD")
 }
 
+// prcommentsTmpl is the repository the setup starts from: work repository root on main with one
+// commit, pushed to the bare remote.git that is its origin.
+var prcommentsTmpl = testenv.NewRepoTemplate(func(dir string) error {
+	root, bare := filepath.Join(dir, "root"), filepath.Join(dir, "remote.git")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, "README"), []byte("README\n"), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", "README"},
+		{"commit", "-q", "-m", "add README"},
+		{"init", "-q", "--bare", bare},
+		{"remote", "add", "origin", bare},
+		{"push", "-q", "origin", "main"},
+	} {
+		if _, err := gitx.Run(context.Background(), root,
+			append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+})
+
 // prcPollSetup makes a repo with a bare remote and goal g1 with published tasks a and b, and a
 // status hook that records the branch of each pr-comments query and prints the branch's
 // scripted document (failing when there is none).
 func prcPollSetup(t *testing.T) *prcPollEnv {
 	t.Helper()
 	ctx := context.Background()
-	e := &prcPollEnv{t: t, root: t.TempDir(), scripts: t.TempDir(), now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+	e := &prcPollEnv{t: t, scripts: t.TempDir(), now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
 	e.calls = filepath.Join(e.scripts, "calls")
-	prcPollGit(t, e.root, "init", "-q", "-b", "main")
-	base := prcPollCommit(t, e.root, "README")
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	prcPollGit(t, e.root, "init", "-q", "--bare", bare)
-	prcPollGit(t, e.root, "remote", "add", "origin", bare)
-	prcPollGit(t, e.root, "push", "-q", "origin", "main")
+	repos := prcommentsTmpl.Copy(t)
+	e.root = filepath.Join(t.TempDir(), "root") // unresolved, as t.TempDir returns it
+	if err := os.Rename(filepath.Join(repos, "root"), e.root); err != nil {
+		t.Fatal(err)
+	}
+	base := prcPollGit(t, e.root, "rev-parse", "HEAD")
 
 	paths := project.PathsAt(e.root)
 	if err := os.MkdirAll(paths.MillDir, 0o755); err != nil {

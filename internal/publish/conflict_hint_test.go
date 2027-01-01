@@ -23,18 +23,7 @@ import (
 func conflictHintFixture(t *testing.T, taskID string) (Options, string) {
 	t.Helper()
 	ctx := context.Background()
-	root := t.TempDir()
-	git(t, root, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(root, "README"), []byte("r\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, root, "add", "README")
-	git(t, root, "commit", "-q", "-m", "init")
-	base := git(t, root, "rev-parse", "HEAD")
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	git(t, root, "init", "-q", "--bare", bare)
-	git(t, root, "remote", "add", "origin", bare)
-	git(t, root, "push", "-q", "origin", "main")
+	root, bare, base := publishTmplCopy(t)
 
 	branch := "mill/" + strings.ReplaceAll(taskID, "/", "-")
 	wt := filepath.Join(t.TempDir(), "wt")

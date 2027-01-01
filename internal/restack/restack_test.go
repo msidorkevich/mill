@@ -28,6 +28,7 @@ import (
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 const (
@@ -69,6 +70,29 @@ func restackEngCommit(t *testing.T, dir, name, content, msg string) string {
 	return restackEngGit(t, dir, "rev-parse", "HEAD")
 }
 
+// restackTmpl is the repository restackEngSetup starts from: main with shared.txt committed.
+var restackTmpl = testenv.NewRepoTemplate(func(dir string) error {
+	root := dir
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".mill/\n"), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, "shared.txt"), []byte(restackEngOriginal), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", ".gitignore"},
+		{"add", "shared.txt"},
+		{"commit", "-q", "-m", "init"},
+	} {
+		if _, err := gitx.Run(context.Background(), root,
+			append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+})
+
 // restackEngSetup creates a repo and a goal with one verified task g1/a, whose branch changes
 // the second line of shared.txt. The gate passes when gatePasses is set.
 func restackEngSetup(t *testing.T, script runner.Script, gatePasses bool) *restackEngEnv {
@@ -77,13 +101,8 @@ func restackEngSetup(t *testing.T, script runner.Script, gatePasses bool) *resta
 		t.Skip("git not installed")
 	}
 	ctx := context.Background()
-	root, _ := filepath.EvalSymlinks(t.TempDir())
-	restackEngGit(t, root, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".mill/\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	restackEngGit(t, root, "add", ".gitignore")
-	base := restackEngCommit(t, root, "shared.txt", restackEngOriginal, "init")
+	root := restackTmpl.Copy(t)
+	base := restackEngGit(t, root, "rev-parse", "HEAD")
 
 	paths := project.PathsAt(root)
 	if err := os.MkdirAll(paths.Runs, 0o755); err != nil {

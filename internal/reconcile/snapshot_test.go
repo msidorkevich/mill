@@ -20,6 +20,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -30,6 +31,33 @@ func git(t *testing.T, dir string, args ...string) string {
 	}
 	return out
 }
+
+// reconcileTmpl is the repository newStack starts from: work repository root on main with one
+// commit, pushed to and fetched from the bare remote.git that is its origin.
+var reconcileTmpl = testenv.NewRepoTemplate(func(dir string) error {
+	root, bare := filepath.Join(dir, "root"), filepath.Join(dir, "remote.git")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, "README"), []byte("r\n"), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", "README"},
+		{"commit", "-q", "-m", "init"},
+		{"init", "-q", "--bare", bare},
+		{"remote", "add", "origin", bare},
+		{"push", "-q", "origin", "main"},
+		{"fetch", "-q", "origin"},
+	} {
+		if _, err := gitx.Run(context.Background(), root,
+			append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+})
 
 // stack is a repo with a bare remote and goal whose verified task b is stacked on verified
 // task a, with Deps reading it on an injected clock, a counting fetch and a counting sleep that
@@ -48,19 +76,13 @@ type stack struct {
 func newStack(t *testing.T) *stack {
 	t.Helper()
 	ctx := context.Background()
-	root := t.TempDir()
-	git(t, root, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(root, "README"), []byte("r\n"), 0o644); err != nil {
+	repos := reconcileTmpl.Copy(t)
+	root := filepath.Join(t.TempDir(), "root") // unresolved, as t.TempDir returns it
+	if err := os.Rename(filepath.Join(repos, "root"), root); err != nil {
 		t.Fatal(err)
 	}
-	git(t, root, "add", "README")
-	git(t, root, "commit", "-q", "-m", "init")
 	base := git(t, root, "rev-parse", "HEAD")
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	git(t, root, "init", "-q", "--bare", bare)
-	git(t, root, "remote", "add", "origin", bare)
-	git(t, root, "push", "-q", "origin", "main")
-	git(t, root, "fetch", "-q", "origin")
+	bare := filepath.Join(repos, "remote.git")
 
 	paths := project.PathsAt(root)
 	if err := os.MkdirAll(paths.MillDir, 0o755); err != nil {
