@@ -65,7 +65,7 @@ func runNeeds(ctx context.Context, env Env, args []string) int {
 	if *asJSON {
 		return encodeJSON(env, "mill needs", needsDoc{Schema: schemaNeeds, Items: items})
 	}
-	rows, err := nrnRows(ctx, s, cfg)
+	rows, err := nrnRows(ctx, env, s, paths.Root, cfg)
 	if err != nil {
 		return fail(err)
 	}
@@ -74,12 +74,9 @@ func runNeeds(ctx context.Context, env Env, args []string) int {
 	return ExitOK
 }
 
-// nrnRows reads the running now rows of s, with cfg's max_parallel_gates for why queued
-// commands wait.
-func nrnRows(ctx context.Context, s *store.Store, cfg config.Config) ([]nowrun.Row, error) {
-	return nowrun.Rows(ctx, s, nowrun.Options{QueuedWaits: func(ctx context.Context) (map[int64]string, error) {
-		return s.QueuedCommandWaits(ctx, cfg.MaxParallelGates)
-	}})
+// nrnRows reads the running now rows of s with the runningOptions of the repository at root.
+func nrnRows(ctx context.Context, env Env, s *store.Store, root string, cfg config.Config) ([]nowrun.Row, error) {
+	return nowrun.Rows(ctx, s, runningOptions(s, root, cfg, env.now))
 }
 
 // nrnPrint prints a blank line, the heading "Running now:" and one indented line per row; it
@@ -104,12 +101,13 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 		return ExitError
 	}
 	root := ""
-	// The gate limit of why queued commands wait is the current repository's, else the default.
-	gatesCfg := config.Default()
+	// The gate limit and the CI start grace of the running now rows are the current
+	// repository's, else the default.
+	rowsCfg := config.Default()
 	if paths, err := project.FindContext(ctx, env.Dir); err == nil {
 		root = paths.Root
 		if cfg, err := loadConfig(env, paths.Config); err == nil {
-			gatesCfg = cfg
+			rowsCfg = cfg
 		}
 	}
 	path, err := storePath(env, root)
@@ -162,7 +160,7 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 		return encodeJSON(env, "mill needs", needsDoc{Schema: schemaNeeds, Items: items})
 	}
 	// The shared store is not scoped to one repository: its rows cover every repository.
-	rows, err := nrnRows(ctx, s, gatesCfg)
+	rows, err := nrnRows(ctx, env, s, root, rowsCfg)
 	if err != nil {
 		return fail(err)
 	}

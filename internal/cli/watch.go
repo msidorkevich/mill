@@ -57,7 +57,7 @@ func runWatch(ctx context.Context, env Env, args []string) int {
 	}
 
 	if *once || !isTerminal(env.Stdout) {
-		if err := renderWatch(ctx, env.Stdout, paths, cfg, s, sel, time.Now()); err != nil {
+		if err := renderWatch(ctx, env.Stdout, paths, cfg, s, sel, env.now()); err != nil {
 			return fail(err)
 		}
 		return ExitOK
@@ -69,7 +69,7 @@ func runWatch(ctx context.Context, env Env, args []string) int {
 	defer tick.Stop()
 	for {
 		fmt.Fprint(env.Stdout, "\x1b[H\x1b[2J")
-		if err := renderWatch(ctx, env.Stdout, paths, cfg, s, sel, time.Now()); err != nil && ctx.Err() == nil {
+		if err := renderWatch(ctx, env.Stdout, paths, cfg, s, sel, env.now()); err != nil && ctx.Err() == nil {
 			return fail(err)
 		}
 		select {
@@ -198,7 +198,7 @@ func renderWatch(ctx context.Context, w io.Writer, paths project.Paths, cfg conf
 			moves[id] = c
 		}
 	}
-	rows, err := wrnRows(ctx, cfg, s, sel, statuses)
+	rows, err := wrnRows(ctx, paths, cfg, s, sel, statuses, now)
 	if err != nil {
 		return err
 	}
@@ -231,12 +231,11 @@ func renderWatch(ctx context.Context, w io.Writer, paths project.Paths, cfg conf
 	return renderRunning(w, paths, running, stages, moves, now)
 }
 
-// wrnRows returns the running now rows of the tasks in statuses, and the repository commands
+// wrnRows returns the running now rows at now of the tasks in statuses, and the repository commands
 // when sel is empty (nothing narrows the watch).
-func wrnRows(ctx context.Context, cfg config.Config, s *store.Store, sel string, statuses map[string]string) ([]nowrun.Row, error) {
-	all, err := nowrun.Rows(ctx, s, nowrun.Options{QueuedWaits: func(ctx context.Context) (map[int64]string, error) {
-		return s.QueuedCommandWaits(ctx, cfg.MaxParallelGates)
-	}})
+func wrnRows(ctx context.Context, paths project.Paths, cfg config.Config, s *store.Store, sel string,
+	statuses map[string]string, now time.Time) ([]nowrun.Row, error) {
+	all, err := nowrun.Rows(ctx, s, runningOptions(s, paths.Root, cfg, func() time.Time { return now }))
 	if err != nil {
 		return nil, err
 	}

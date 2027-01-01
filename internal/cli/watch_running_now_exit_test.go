@@ -13,7 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
-// wexRepo has goal g1 with tasks a to d, all pending, in a temporary repository initialised by
+// wexRepo has goal g1 with tasks a to e, all pending, in a temporary repository initialised by
 // mill.
 func wexRepo(t *testing.T) string {
 	t.Helper()
@@ -31,7 +31,7 @@ func wexRepo(t *testing.T) string {
 		return taskspec.Spec{ID: id, Title: id, Kind: "implement", Spec: "do it", Acceptance: []string{"done"},
 			Checks: []string{}, Owns: []string{}, Size: "S", DependsOn: []string{}}
 	}
-	pl := plan.Plan{Goal: "goal", Assumptions: []string{}, Tasks: []taskspec.Spec{spec("a"), spec("b"), spec("c"), spec("d")}}
+	pl := plan.Plan{Goal: "goal", Assumptions: []string{}, Tasks: []taskspec.Spec{spec("a"), spec("b"), spec("c"), spec("d"), spec("e")}}
 	if err := s.ApproveGoal(ctx, g.ID, pl); err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +46,16 @@ func wexLine(out, prefix string) string {
 		}
 	}
 	return ""
+}
+
+// wexGated publishes task id at sha ("" for no recorded commit), with a branch at head that
+// passed its gate there.
+func wexGated(t *testing.T, s *store.Store, id, head, sha string) {
+	t.Helper()
+	if err := s.SaveBranch(context.Background(), store.Branch{TaskID: id, Name: "mill/" + id, HeadSHA: head, GateSHA: head, PublishedSHA: sha}); err != nil {
+		t.Fatal(err)
+	}
+	storetest.SetStatus(t, s, id, store.TaskPublished)
 }
 
 func TestWatchListsEverythingRunning(t *testing.T) {
@@ -85,8 +95,9 @@ func TestWatchListsEverythingRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A published task of g1/d that waits for a combined check.
-	storetest.SetStatus(t, s, "g1/d", store.TaskPublished)
-	if err := s.SetReadyWait(ctx, "g1/d", "waits for a combined check with g2/a (both change a.go)"); err != nil {
+	wexGated(t, s, "g1/d", "hd", "")
+	wexGated(t, s, "g1/e", "he", "")
+	if err := s.SetWait(ctx, "g1/d", store.Wait{Kind: store.WaitCombined, Tasks: []string{"g1/e"}, Head: "hd", Base: "base1", Detail: "a.go"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -109,7 +120,7 @@ func TestWatchListsEverythingRunning(t *testing.T) {
 	if wexLine(out, "g1/c  claimed by task rebase (pid ") == "" || !strings.Contains(out, "resolving conflicts in a.go") {
 		t.Errorf("watch lacks the rebase claim of g1/c resolving conflicts in a.go:\n%s", out)
 	}
-	if wexLine(out, "g1/d  waiting: waits for a combined check with g2/a (both change a.go)") == "" {
-		t.Errorf("watch lacks the waiting task g1/d naming g2/a:\n%s", out)
+	if wexLine(out, "g1/d  waiting: waits for a combined check with g1/e (both change a.go)") == "" {
+		t.Errorf("watch lacks the waiting task g1/d naming g1/e:\n%s", out)
 	}
 }

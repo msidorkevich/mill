@@ -63,7 +63,7 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	opts.Store, opts.Paths, opts.Runner = s, paths, r
 	opts.ShowClosed = showClosed
 	opts.Needs = tuiNeedsEnv(env, s)
-	opts.Running = tuiRunning(s, cfg.MaxParallelGates)
+	opts.Running = tuiRunning(env, s, paths.Root, cfg)
 	opts.Waves = tuiWaves(env, s, cfg.BaseBranch)
 	opts.Planned = tuiPlanned(env, s, cfg)
 	opts.AutoWatch = func(root string) (bool, error) { return tuiAutoWatch(env, root) }
@@ -173,13 +173,10 @@ func tuiNeedsEnv(env Env, s *store.Store) func(ctx context.Context) ([]needs.Ite
 }
 
 // tuiRunning is tui.Options.Running of `mill tui`: the Running now rows of the shared store s
-// (nowrun.Rows), with why each queued command waits judged against maxGates, the root config's
-// max_parallel_gates.
-func tuiRunning(s *store.Store, maxGates int) func(ctx context.Context) ([]nowrun.Row, error) {
+// (nowrun.Rows), with the runningOptions of the repository at root, whose config is cfg.
+func tuiRunning(env Env, s *store.Store, root string, cfg config.Config) func(ctx context.Context) ([]nowrun.Row, error) {
 	return func(ctx context.Context) ([]nowrun.Row, error) {
-		return nowrun.Rows(ctx, s, nowrun.Options{QueuedWaits: func(ctx context.Context) (map[int64]string, error) {
-			return s.QueuedCommandWaits(ctx, maxGates)
-		}})
+		return nowrun.Rows(ctx, s, runningOptions(s, root, cfg, env.now))
 	}
 }
 
