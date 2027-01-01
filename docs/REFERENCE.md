@@ -760,11 +760,12 @@ ci_fix          = false                  # act on failing checks the status hook
   itself (`mill/merge-order`): they say nothing about CI, and right after a push they are the only
   ones, so counting them would report `success` before CI has started. A head with only mill's
   statuses has the state `none`.
-- `cancelled` is optional on a check: `no-runner`, meaning the check's CI job was cancelled before any
-  runner picked it up. It is the only allowed value; any other non-empty value makes the document
-  invalid (the error names the check and `no-runner`). A check with `cancelled` must have the state
-  `pending`; with any other state the document is invalid (the error names the check and `pending`).
-  A document without the field parses as before.
+- `cancelled` is optional on a check, with two allowed values: `no-runner`, meaning the check's CI job was
+  cancelled before any runner picked it up, and `run`, meaning a CI workflow run of the head was cancelled
+  and can be re-run. Any other non-empty value makes the document invalid (the error names the check and
+  the allowed values). A check with `cancelled` must have the state `pending`, as `no-runner` does; with
+  any other state the document is invalid (the error names the check and `pending`). A document without
+  the field parses as before.
 - `log` is optional: the failing log lines of the check, at most 4096 bytes. From a longer `log` mill
   keeps only the last 4096 bytes, cut on a line boundary. The bundled GitHub and Bitbucket hooks fill
   it, so the implementer that a red CI sends the task back to (`ci_fix`) is given the lines that
@@ -788,15 +789,17 @@ run with the latest `started_at`, then the highest id, then the last in the list
 and was re-run therefore no longer reports `failure`. A run that was cancelled (for example superseded
 by a newer push) is `pending`, not `failure`: it says nothing about the code, so it never sends a task
 back to the implementer, and when it is the newest run the check stays pending until a run finishes.
-A cancelled run that the hook can show was replaced is dropped instead, as described next.
+On the base-status event and on CI probe branches, a cancelled run that the hook can show was replaced
+is dropped instead, as described next. On a PR's `status` event it is not dropped (see **Cancelled
+workflow runs of a PR** above).
 
-A cancelled run is dropped from `checks` and from the overall `state` (so it does not keep a PR
-pending) when its check suite belongs to a workflow run that a newer run of the same workflow has
-superseded for `head_sha` (the newer run is ordered by `created_at`, then id), or when completed runs
-named `<name> (...)` exist for its name (a matrix job cancelled before it expanded, whose legs ran
-instead). These rules apply only to a cancelled run without a `no-runner` mark. No-runner cancels are
-unchanged: they are still reported as `pending` with `cancelled: "no-runner"`, as below, even when one
-of the rules above also matches.
+On the base-status event and on CI probe branches, a cancelled run is dropped from `checks` and from the
+overall `state` (so it does not keep the branch pending) when its check suite belongs to a workflow run
+that a newer run of the same workflow has superseded for `head_sha` (the newer run is ordered by
+`created_at`, then id), or when completed runs named `<name> (...)` exist for its name (a matrix job
+cancelled before it expanded, whose legs ran instead). These rules apply only to a cancelled run without
+a `no-runner` or `run` mark. No-runner cancels are unchanged: they are still reported as `pending` with
+`cancelled: "no-runner"`, as below, even when one of the rules above also matches.
 
 A cancelled check whose job never got a runner is the exception that carries a field. When the newest
 run of a check is cancelled, the hook reads that run's annotations (`GET .../check-runs/<id>/annotations`).
@@ -804,6 +807,14 @@ An annotation that says `not acquired by Runner` (GitHub's hosted runners, for e
 is short) gives the check `"cancelled": "no-runner"`, and the check stays `pending`. Every other cancelled
 run has no `cancelled` field. The keeper reads that field and re-runs the CI of the head (see
 [The rerun event](#the-ready-and-stale-events) and the `ci-rerun` event below).
+
+**Cancelled workflow runs of a PR.** On a PR's `status` event the bundled GitHub hook does not drop a
+cancelled workflow run. It reports each cancelled workflow run of the head as one `pending` check named by
+the workflow path (for example `.github/workflows/check.yml`). The check gets `"cancelled": "run"` only
+when every workflow run of the head is completed: then the cancelled run can be re-run, and the keeper
+re-runs it (see [The rerun event](#the-ready-and-stale-events)). While another run of the head is still
+running, the check stays `pending` without the mark. A PR's cancelled run is therefore never dropped from
+`checks` or from the overall `state`, so the PR stays a draft until every check has passed.
 
 **When a CI status is recorded.** mill stores a new `ci-status` record when the head, the overall
 `state`, `mergeable`, `draft`, or the checks change. A check changes when the set of check names
@@ -879,7 +890,12 @@ CI** in the GUIDE's keeper notes). It also sends it for a published head with a 
 with `cancelled: "no-runner"` (the job was cancelled before any runner picked it up). That re-run is
 not a CI failure: no fixer starts and the task is not sent back. It is sent at most three times per
 published head (`ci-rerun` with reason `no-runner`, below); after the third, the keeper logs once per
-head that the jobs got no runner again and does not re-run them. Only the exit
+head that the jobs got no runner again and does not re-run them. It also sends it for a published head
+with a check that is `pending` with `cancelled: "run"` (a cancelled CI workflow run that can be re-run).
+The keeper sends that re-run once per published head, and only when no other check of the head is
+`pending` without the mark. It records a `ci-rerun` event with the reason `cancelled`. A second
+cancellation at the same head is only logged. This re-run is not a CI failure: no fixer starts and the
+task is not sent back, and it does not count as a flaky re-run. Only the exit
 status counts; mill reads no output. Exit 0 is success: mill records a `ci-rerun` event (see
 [Event stream](#event-stream-mill-events)). A non-zero exit or a timeout is a
 failure, printed as `<task>: the failed CI of <sha> was not re-run: <reason>; it is tried again in the next pass`,
@@ -887,9 +903,9 @@ and nothing is recorded. Without a `status` hook no re-run is attempted, and the
 as before.
 
 The bundled GitHub hook (`hooks/github/pr.sh`) answers `rerun` by listing the workflow runs of
-`head_sha` and asking GitHub to re-run the failed jobs of each run whose conclusion is `failure` or
-`cancelled` (`POST .../actions/runs/<run>/rerun-failed-jobs`). A cancelled run is included so that a
-job cancelled before it got a runner (the `no-runner` check above) is started again. **Permission:** its token needs **Actions: Read and
+`head_sha` and asking GitHub to re-run each one: a cancelled run is re-run whole (`POST .../actions/runs/<run>/rerun`),
+so that a job cancelled before it got a runner (the `no-runner` check above) or a cancelled run (the `run`
+mark) is started again, and a failed run has its failed jobs re-run (`POST .../actions/runs/<run>/rerun-failed-jobs`). **Permission:** its token needs **Actions: Read and
 write** on the repository, in addition to the pull requests and commit statuses permissions; list it
 in `hook_env`. A 403 fails with `re-running CI failed: give the token Actions: Read and write on <repo>`,
 and without that permission every pass retries and fails the same way. Having neither a failed nor a cancelled run of `head_sha` is
@@ -1240,6 +1256,7 @@ caller queue one:
   commands with no gate executor (`mill sync`, `mill review approve`, `mill keep`) run in-process;
 - a combined-check probe, queued with priority 1: the probe is the gate of one merge of the ready branches,
   and the merge is kept alive by the ref `refs/mill/combined/<n>` for the check `<n>` while the probe runs.
+  The probe's gate command has a `branches` field: the task ids (for example `g1/a`) of the branches it merges.
 
 A re-gate, publish gate or probe that fails re-runs its failing commands once, and the command is `done`
 when they all pass then. When the two runs fail on different tests, a third run decides which are flaky
@@ -1540,7 +1557,7 @@ list them (see the GUIDE's [TUI](GUIDE.md#tui) and `mill goal show`). The CI act
   commit; its history line is `CI red at <sha>: <test>`, naming the failing tests.
 - `ci-rerun`: the keeper asked the status hook to re-run the failed CI of the head once (the `ci-rerun`
   event of [Event stream](#event-stream-mill-events)). Its detail is the red commit, its checks are the
-  failing tests and its reason is `unreachable`, `known-flaky` or `fix-nothing`; its history line is `CI red on <tests>, not reachable from this change:
+  failing tests and its reason is `unreachable`, `known-flaky`, `fix-nothing` or `cancelled`; its history line is `CI red on <tests>, not reachable from this change:
   re-running CI` for `unreachable`, `CI red on <tests>, known flaky: re-running CI` for `known-flaky`, and
   `re-running CI after the fixer found nothing` for `fix-nothing`.
 - `ci-stale-base`: the CI failure came from a stale base. mill restacked the task, re-published it and
@@ -2062,7 +2079,7 @@ non-draft goal (and `mill/plan@1`) shows the rows, including tasks and dependenc
 **Plan warnings and limits.** `mill plan show` prints each plan warning as a `warning:` line, and
 `mill/plan@1` lists their texts in `warnings`, an array of strings. A warning never stops a plan
 from being created or approved. The kinds are `owns-overlap`, `test-file-overlap`, `broad-check`,
-`acceptance`, `parallel-test-package`, `golden-owner`, `broken-test-owner`, `too-big-task` and `deep-chain`. `deep-chain` fires once when the longest
+`acceptance`, `parallel-test-package`, `golden-owner`, `broken-test-owner`, `selected-test-owner`, `too-big-task` and `deep-chain`. `selected-test-owner` fires when a check's `go test -run` pattern and package select a test defined in a file outside the task's `owns`, or when the check cannot be decided (an invalid pattern, or an unreadable file). `deep-chain` fires once when the longest
 `depends_on` chain is at least 2 levels longer than it would be without the dependencies a task
 does not need (a test task on a test task, or a task on one whose files it neither shares nor
 names); its text gives both lengths, the chain as `a -> b -> c` and each such dependency with its
@@ -2510,11 +2527,13 @@ those of `internal/store/eventkinds.go`):
   (the failing tests the first run named, or the failing check names) and `reason` (omitted when
   not given): `unreachable` (every failing test is in a package the change cannot reach, or the
   change is docs only), `known-flaky` (every failing test is unreachable or known flaky),
-  `fix-nothing` (the `ci-fix-nothing` path) or `no-runner` (the check's CI job was cancelled before any
-  runner picked it up; `failed` names those checks). A `no-runner` re-run is limited to three per
-  published head: the keeper counts the `ci-rerun` events of that head with this reason, and the
-  limit is logged once per head as `CI jobs [...] got no runner at <sha> again after 3 re-runs; not
-  re-running them again`.
+  `fix-nothing` (the `ci-fix-nothing` path), `no-runner` (the check's CI job was cancelled before any
+  runner picked it up; `failed` names those checks) or `cancelled` (a CI workflow run of the head was
+  cancelled and can be re-run: the `run` mark; `failed` names those checks). A `no-runner` re-run is
+  limited to three per published head: the keeper counts the `ci-rerun` events of that head with this
+  reason, and the limit is logged once per head as `CI jobs [...] got no runner at <sha> again after 3
+  re-runs; not re-running them again`. A `cancelled` re-run happens once per published head; a second
+  cancellation at that head is only logged, and the re-run is not a flaky re-run.
 - `ci-flaky` (scope `task`): the CI of the head passed on the re-run. Its data: `sha` and `tests`
   (the tests that failed in the first run; `[]` when none were named).
   - A re-run that fails again at the same head records no event of its own. When an open goal fixes the
