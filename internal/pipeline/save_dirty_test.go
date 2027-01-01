@@ -16,19 +16,25 @@ import (
 )
 
 // dirtyStopRunner plays its first implementer call as an agent that writes partial.txt into
-// the worktree, calls stop and then waits until its run is cancelled; later calls go to fake.
+// the worktree, calls stop and then waits until its run is cancelled. Later implementer calls
+// only wait too when hang is set; every other call goes to fake.
 type dirtyStopRunner struct {
 	fake   *runner.Fake
 	stop   func()
 	before func() // when set, runs after partial.txt is written and before stop
+	hang   bool
 	done   bool
 }
 
 func (r *dirtyStopRunner) Name() string { return r.fake.Name() }
 
 func (r *dirtyStopRunner) Run(ctx context.Context, req runner.Request) (runner.Result, error) {
-	if r.done || req.Role != runner.RoleImplementer {
+	if req.Role != runner.RoleImplementer || r.done && !r.hang {
 		return r.fake.Run(ctx, req)
+	}
+	if r.done {
+		<-ctx.Done()
+		return runner.Result{Status: runner.StatusCancelled, Error: ctx.Err().Error()}, nil
 	}
 	r.done = true
 	if err := os.WriteFile(filepath.Join(req.Dir, "partial.txt"), []byte("wip\n"), 0o644); err != nil {
@@ -107,11 +113,11 @@ func TestStoppedAttemptSavesUncommittedWorkAndResets(t *testing.T) {
 			defer cancel()
 			stop := cancel
 			if tc.name == "timeout" {
-				// The attempt times out however late the short timeout is noticed.
+				// The attempt and its retry time out however late the short timeout is noticed.
 				e.p.Cfg.Runner.AttemptTimeout = config.Duration{Duration: 20 * time.Millisecond}
 				stop = func() {}
 			}
-			e.p.Runner = &dirtyStopRunner{fake: e.fake, stop: stop}
+			e.p.Runner = &dirtyStopRunner{fake: e.fake, stop: stop, hang: tc.name == "timeout"}
 			out, err := e.p.Run(ctx, "t1")
 			if err != nil {
 				t.Fatalf("Run: %v\n%s", err, e.out)

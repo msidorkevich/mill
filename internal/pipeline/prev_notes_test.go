@@ -21,7 +21,8 @@ const (
 )
 
 // prevNotesRunner writes a raw stream with assistant text on every implementer call. When
-// first is set it ends the first implementer call instead of the fake runner.
+// first is set it ends the first implementer call instead of the fake runner. Only that call
+// sees its context end, so no other call can time out.
 type prevNotesRunner struct {
 	fake  *runner.Fake
 	text  string
@@ -33,7 +34,7 @@ func (r prevNotesRunner) Name() string { return r.fake.Name() }
 
 func (r prevNotesRunner) Run(ctx context.Context, req runner.Request) (runner.Result, error) {
 	if req.Role != runner.RoleImplementer {
-		return r.fake.Run(ctx, req)
+		return r.fake.Run(context.WithoutCancel(ctx), req)
 	}
 	line, err := json.Marshal(map[string]any{"type": "assistant", "message": map[string]any{
 		"content": []map[string]string{{"type": "text", "text": r.text}},
@@ -56,7 +57,7 @@ func (r prevNotesRunner) Run(ctx context.Context, req runner.Request) (runner.Re
 			return runner.Result{}, err
 		}
 		res = r.first(ctx)
-	} else if res, err = r.fake.Run(ctx, req); err != nil {
+	} else if res, err = r.fake.Run(context.WithoutCancel(ctx), req); err != nil {
 		return runner.Result{}, err
 	}
 	res.RawPath = raw
@@ -85,7 +86,8 @@ func TestPrevNotesPassedOnAfterAnAttemptWithoutAResult(t *testing.T) {
 		// first ends the first implementer call; cancel interrupts the run.
 		first func(cancel context.CancelFunc) func(context.Context) runner.Result
 		// timeout is the first attempt's timeout; zero means one no loaded machine reaches.
-		// The timeout case's agent waits for it, so however late it ends the outcome holds.
+		// The timeout case's agent waits for it, so however late it ends the outcome holds. That
+		// attempt is retried within the same run; the others need a second run.
 		timeout time.Duration
 		status  string
 	}{
@@ -130,18 +132,22 @@ func TestPrevNotesPassedOnAfterAnAttemptWithoutAResult(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			e.p.Runner = prevNotesRunner{fake: e.fake, text: long, first: c.first(cancel), calls: new(int)}
-			if _, err := e.p.Run(ctx, "t1"); err != nil {
+			out, err := e.p.Run(ctx, "t1")
+			if err != nil {
 				t.Fatalf("first run: %v\n%s", err, e.out)
 			}
 			as, err := e.p.Store.Attempts(context.Background(), "t1")
-			if err != nil || len(as) != 1 || as[0].Status != c.status {
-				t.Fatalf("attempts = %+v, %v; want one with status %s", as, err, c.status)
+			if err != nil || len(as) == 0 || as[0].Status != c.status {
+				t.Fatalf("attempts = %+v, %v; want the first with status %s", as, err, c.status)
 			}
-
-			// The short timeout applies to the first attempt only.
-			e.p.Cfg.Runner.AttemptTimeout = config.Duration{Duration: testenv.HangLimit(t)}
-			if out := e.run(t, "t1"); out.Status != store.TaskVerified {
-				t.Fatalf("second run = %+v\n%s", out, e.out)
+			if c.timeout == 0 {
+				if len(as) != 1 {
+					t.Fatalf("attempts = %+v, want one in the first run", as)
+				}
+				out = e.run(t, "t1")
+			}
+			if out.Status != store.TaskVerified {
+				t.Fatalf("outcome = %+v, want verified\n%s", out, e.out)
 			}
 			got := prevNotesSecondPrompt(t, e)
 			want := prevNotesHeading + "\n" + long[len(long)-4096:] + "\n\n"

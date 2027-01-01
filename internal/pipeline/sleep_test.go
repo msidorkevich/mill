@@ -33,10 +33,11 @@ func (c *sleepClock) read() sleepwatch.Reading {
 }
 
 // sleepRunner runs its first implementer call as first, which may leave it to the fake (it
-// returns false), then delegates to the fake.
+// returns false), then delegates to the fake. With every set, all implementer calls run as first.
 type sleepRunner struct {
 	fake  *runner.Fake
 	first func(ctx context.Context) (runner.Result, bool)
+	every bool
 	mu    sync.Mutex
 	done  bool
 }
@@ -45,7 +46,7 @@ func (r *sleepRunner) Name() string { return r.fake.Name() }
 
 func (r *sleepRunner) Run(ctx context.Context, req runner.Request) (runner.Result, error) {
 	r.mu.Lock()
-	first := !r.done && req.Role == runner.RoleImplementer
+	first := (r.every || !r.done) && req.Role == runner.RoleImplementer
 	r.done = r.done || first
 	r.mu.Unlock()
 	if first {
@@ -102,6 +103,9 @@ func TestSleepTimeoutUsesNoAttempt(t *testing.T) {
 		t.Fatalf("outcome = %+v, want verified after 1 counted attempt\n%s", out, e.out)
 	}
 	wantList(t, "attempts", e.attemptStatuses(t, "t1"), "implementer:timeout", "implementer:ok", "verifier:ok")
+	if evs := e.events(t, "t1", "attempt-timeout-retry"); len(evs) != 0 {
+		t.Fatalf("attempt-timeout-retry events = %v, want none for a run cut off by sleep", evs)
+	}
 }
 
 func TestSleepFailedRunUsesNoAttempt(t *testing.T) {
@@ -129,11 +133,14 @@ func TestSleepNoSleepTimeoutCountsAsAttempt(t *testing.T) {
 	}, 1, func(c *sleepClock, e *env) func(context.Context) (runner.Result, bool) {
 		return timeoutRun(t, e, func() {})
 	})
+	// The retry after the first timeout times out too, and that one counts.
+	e.p.Runner.(*sleepRunner).every = true
 	shortTimeout(e)
 	out := e.run(t, "t1")
 	if out.Status != store.TaskBlocked || out.Attempts != 1 {
 		t.Fatalf("outcome = %+v, want blocked after 1 counted attempt\n%s", out, e.out)
 	}
+	wantList(t, "attempts", e.attemptStatuses(t, "t1"), "implementer:timeout", "implementer:timeout")
 	if c := blockedClear(t, e, "t1"); c.Kind != store.ClearOperator {
 		t.Fatalf("clear = %+v, want operator", c)
 	}

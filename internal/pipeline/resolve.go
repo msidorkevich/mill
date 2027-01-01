@@ -67,7 +67,7 @@ func (p *Pipeline) Resolve(ctx context.Context, taskID string, in prompt.Resolve
 	}
 	logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))
 	in.CheckCmd, in.RunsCheck = p.Cfg.CheckCmd, p.Cfg.ImplementerRunsCheck
-	ar, err := p.agent(ctx, t, st.id, n, runner.RoleResolver, model, why, prompt.Resolver(in), prompt.ResolverSchema, ImplementerTools, limits, dir, logDir)
+	ar, err := p.agent(ctx, t, st.id, n, runner.RoleResolver, model, why, prompt.Resolver(in), prompt.ResolverSchema, ImplementerTools, limits, p.Cfg.Runner.AttemptTimeout.Duration, dir, logDir)
 	out := AgentOutcome{Attempt: n, Status: string(ar.res.Status), Usage: ar.res.Usage,
 		Stop: ar.stop, RateLimited: ar.rateLimited, ResetsAt: ar.res.ResetsAt}
 	if ar.rateLimited {
@@ -187,7 +187,7 @@ func (p *Pipeline) Verify(ctx context.Context, taskID string) (_ prompt.Verifier
 	}
 	verPrompt := prompt.Verifier(prompt.VerifierInput{ScopeFiles: scopeFiles, Task: t.Spec, BaseSHA: startSHA, Diff: diff, DiffStat: stat, Gate: g, OutsideOwns: outside, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
 	ran = true
-	vr, err := p.agent(ctx, t, st.id, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, limits, br.Worktree, logDir)
+	vr, err := p.agent(ctx, t, st.id, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, limits, p.Cfg.Runner.AttemptTimeout.Duration, br.Worktree, logDir)
 	if err != nil {
 		return prompt.VerifierOutput{}, "", err
 	}
