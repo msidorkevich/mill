@@ -5293,7 +5293,9 @@ docs task ticks it and moves it into the goal's section.
   yet"), while mill, reading the latest result of each check, says green and marks it ready. The
   operator re-ran the cancelled run by hand both times. Mill should not mark a pull request ready
   while a check run on its head is cancelled: it should re-run the cancelled run (the token can),
-  and the workflow should start once per push.
+  and the workflow should start once per push. It happened again on #1639 (2027-01-01): runs
+  53192071546 (green) and 53192071768 (cancelled at start) for one push; mill marked it ready,
+  GitHub refused the merge until the operator re-ran the cancelled run.
 - [x] Finding 380: the gate does not run the end-to-end tests, so a run-loop bug is first found by
   CI. `g198/keeper-regate-commands` passed its gate and its verifier, then CI failed six
   `internal/cli` end-to-end tests ("waited 15m for g1/c to be restacked and re-published"), which
@@ -5477,6 +5479,46 @@ docs task ticks it and moves it into the goal's section.
   timeout, does not count the timed-out attempt, records `attempt-timeout-retry`, and blocks the task
   when the retry times out too.
   Done (document-stall-fixes): fixed on `g207/retry-timed-out-attempt`; see "Attempt timeouts" in GUIDE.md.
+- [ ] Finding 396: a stacked task waits for a parent that has landed. On 2027-01-01
+  `g202/store-tests-db-template` waited from 07:46 with "publishes when g202/cli-test-templates
+  publishes its new changes"; the parent landed at about 09:10 and never publishes again, so the
+  wait could not end. The operator re-published the task by hand. g208 shows such a wait as dead;
+  the pass should also end it (M12 step 5).
+- [x] Finding 397: the publish gate runs beside a queued gate of the same commit. On 2027-01-01
+  13:34 the keeper queued gate command 634 for `g207/document-stall-fixes` at 44e1a4ff, and in the
+  same pass the approval queue ran its own publish gate at that commit outside the queue, so
+  `make check` ran twice and Running now showed one. Fixed in g209 (#1624): the publish gate is a
+  queued gate command and waits for one already queued or running for the same key.
+- [ ] Finding 398: an approved goal does not start when no run is running. The run the dashboard
+  starts exits with "Nothing left to watch" once every goal has landed; a goal approved later
+  waits until someone starts `mill run`. `mill plan approve` (and the dashboard's approve) should
+  start a run, or wake the dashboard to start one.
+- [x] Finding 399: a task's phase stays `waiting for gate` while its gate runs. The pipeline set the
+  phase when it queued the gate command, and nothing changed it when the executor started the
+  command, so the dashboard showed `running (waiting for gate)` during `make check` (gate commands
+  671 and 672). Fixed in g208 (#1640): the shown phase is derived from the gate command's state.
+- [ ] Finding 400: an attempt that changes nothing and asks for a decision is retried. From attempt
+  2, the implementer of `g208/running-now-groups` changed no files and reported that the failing
+  tests were in files other tasks own, so its `owns` had to grow. Mill ran attempts 3 and 4 with
+  the same result, until the goal budget blocked the task. An attempt with no changes whose
+  summary asks for a decision should block the task for the operator at once.
+- [ ] Finding 401: a task's checks can select tests in files the task does not own. The checks of
+  `g208/running-now-groups` ran `go test -run 'RunningNow' ./internal/cli/`, which selects
+  `TestNeedsShowsRunningNow` in a file owned by `g208/nowrun-wait-rows`; the task changed what
+  that test asserts, so it could not pass. `mill plan` and `mill goal add-task` could warn when a
+  check selects tests in files outside the task's `owns`.
+- [ ] Finding 402: a stopped combined check leaves its probe running. On 2027-01-01 18:46 the check
+  stopped because `g208/tui-typed-waits` merged during it, but its probe (gate command 700) ran to
+  the end while the next probe (701) ran beside it: two full suites, one wasted. A stopped check
+  should skip its queued probe and stop its running one. Running now also labels probes
+  `gate repo`; it should name the combined check and its branches. No command cancels a queued
+  command by hand.
+- [ ] Finding 403: with `restack_gate = "ci"` a conflict with a sibling that just landed is found
+  only in CI. `g208/remove-wait-strings` was rebased onto master after `g208/running-now-groups`
+  landed; its gate was deferred to CI, which failed on `TestRowsOperationShowsMovePhaseAsStep`
+  (#1639), and the fix cost a CI run and an attempt. The combined check had not covered the pair,
+  since the task was blocked when the sibling was checked. A restack onto new commits in the
+  task's packages should run the scoped local gate.
 
 ### Later
 
