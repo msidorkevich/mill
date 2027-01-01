@@ -449,3 +449,17 @@ func TestOpenMigratesFreshDatabasesWhenNoTemplateIsSwitchedOn(t *testing.T) {
 		t.Error("the WAL is empty after Open, want the writes of the migrations")
 	}
 }
+
+func TestOpenHelperStartsAFreshDatabaseFromThePackageTemplate(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "mill.db")
+	open(t, path)
+	// A copied database opens with an empty WAL; migrating writes through it.
+	fi, err := os.Stat(path + "-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() != 0 {
+		t.Errorf("the WAL holds %d bytes after open, want none: the database was migrated, not copied", fi.Size())
+	}
+}
