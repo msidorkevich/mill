@@ -36,18 +36,7 @@ func cstSetup(t *testing.T, checkCmd string, tasks []cstTask) *combinedEnv {
 		t.Skip("git not installed")
 	}
 	ctx := context.Background()
-	root, _ := filepath.EvalSymlinks(t.TempDir())
-	git(t, root, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".mill/\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, root, "add", ".gitignore")
-	base := writeCommit(t, root, "shared.txt", original, "init")
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	git(t, root, "init", "-q", "--bare", bare)
-	git(t, root, "remote", "add", "origin", bare)
-	git(t, root, "push", "-q", "origin", "main")
-	git(t, root, "fetch", "-q", "origin")
+	root, _, base := keeperTmplFetched.copy(t)
 
 	paths := project.PathsAt(root)
 	if err := os.MkdirAll(paths.Runs, 0o755); err != nil {
