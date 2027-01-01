@@ -333,14 +333,18 @@ func TestFollowFailedResolverStartsImplementer(t *testing.T) {
 		"a": {runner.RoleImplementer: {followImpl(map[string]string{"a.txt": "a\n"})}, runner.RoleVerifier: {followPass()}},
 		"b": {
 			runner.RoleImplementer: {followImpl(map[string]string{"a.txt": "a\nb\n"}), followImpl(map[string]string{"b.txt": "b\n"})},
-			runner.RoleResolver:    {{Output: json.RawMessage(`{"summary":"cannot","resolved":[]}`)}},
-			runner.RoleVerifier:    {followPass(), followPass()},
+			// The second run is the rebase of the implementer's attempt before its gate.
+			runner.RoleResolver: {
+				{Output: json.RawMessage(`{"summary":"cannot","resolved":[]}`)},
+				{Output: json.RawMessage(`{"summary":"kept both","resolved":["a.txt"]}`), Files: map[string]string{"a.txt": "a2\nb\n"}},
+			},
+			runner.RoleVerifier: {followPass(), followPass()},
 		},
 	})
 	followNewParentHead(t, e, "a2\n")
 	o := followRun(t, e)
-	if n := len(followCalls(e, "g1/b", runner.RoleResolver)); n != 1 {
-		t.Fatalf("resolver ran %d time(s), want 1\n%s", n, e.out)
+	if n := len(followCalls(e, "g1/b", runner.RoleResolver)); n != 2 {
+		t.Fatalf("resolver ran %d time(s), want 2 (the failed move and the attempt's rebase)\n%s", n, e.out)
 	}
 	calls := followCalls(e, "g1/b", runner.RoleImplementer)
 	if len(calls) != 2 {

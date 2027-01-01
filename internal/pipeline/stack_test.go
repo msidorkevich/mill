@@ -239,6 +239,23 @@ func TestStackNotForTestsOutsideOneSibling(t *testing.T) {
 	}
 }
 
+// stackVerified marks task id verified, with a branch at the base tip.
+func stackVerified(t *testing.T, e *env, id string) {
+	t.Helper()
+	ctx := context.Background()
+	tip, err := gitx.RevParse(ctx, e.root, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitx.Run(ctx, e.root, "branch", BranchName(id), tip); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.p.Store.SaveBranch(ctx, store.Branch{TaskID: id, Name: BranchName(id), Base: "main", BaseSHA: tip, StartSHA: tip, HeadSHA: tip}); err != nil {
+		t.Fatal(err)
+	}
+	storetest.SetStatus(t, e.p.Store, id, store.TaskVerified)
+}
+
 func TestStackNextRunChecksGateWithoutImplementer(t *testing.T) {
 	t.Parallel()
 	pass := filepath.Join(t.TempDir(), "pass")
@@ -249,7 +266,7 @@ func TestStackNextRunChecksGateWithoutImplementer(t *testing.T) {
 		goalTask{id: "a", owns: []string{"a.txt"}},
 		goalTask{id: "b", owns: []string{"b/**"}},
 	)
-	storetest.SetStatus(t, e.p.Store, "g1/b", store.TaskVerified)
+	stackVerified(t, e, "g1/b")
 	if out := e.run(t, "g1/a"); out.Stacked != "g1/b" {
 		t.Fatalf("first run = %+v\n%s", out, e.out)
 	}
@@ -280,7 +297,7 @@ func TestStackGateOnlyAttemptDoesNotUseAnImplementAttempt(t *testing.T) {
 		goalTask{id: "a", owns: []string{"a.txt"}},
 		goalTask{id: "b", owns: []string{"b/**"}},
 	)
-	storetest.SetStatus(t, e.p.Store, "g1/b", store.TaskVerified)
+	stackVerified(t, e, "g1/b")
 	if out := e.run(t, "g1/a"); out.Stacked != "g1/b" {
 		t.Fatalf("first run = %+v\n%s", out, e.out)
 	}
