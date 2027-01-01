@@ -20,14 +20,15 @@ import (
 // MarkedReadyEvent).
 const markedReadyEvent = "marked-ready"
 
-// Options configure All and Of. The derivation itself needs none of them: they are for telling
-// whether what a wait names can still happen.
+// Options configure All and Of. What a task waits on needs none of them: they are for telling
+// whether the wait is dead.
 type Options struct {
-	// Now is the clock.
+	// Now is the clock. Without it a wait for a CI run is never dead.
 	Now func() time.Time
 	// CIStartGrace is how long the CI of a published commit may take to report anything.
 	CIStartGrace time.Duration
-	// SameTree reports whether commits a and b have the same tree.
+	// SameTree reports whether commits a and b have the same tree. Without it a combined wait
+	// that needs it is not dead.
 	SameTree func(ctx context.Context, a, b string) (bool, error)
 }
 
@@ -36,14 +37,22 @@ type TaskWait struct {
 	TaskID string     `json:"task_id"`
 	Status string     `json:"status"`
 	Wait   store.Wait `json:"wait"`
+	// Dead is whether nothing will end the wait, as what it names is gone; Why says what is.
+	Dead bool   `json:"dead"`
+	Why  string `json:"why,omitempty"`
 }
 
 // Text is the sentence mill shows for w.
-func (w TaskWait) Text() string { return w.Wait.Text() }
+func (w TaskWait) Text() string {
+	if w.Dead {
+		return fmt.Sprintf("waits for %s, but %s", awaited(w.Wait), w.Why)
+	}
+	return w.Wait.Text()
+}
 
 // All returns what each waiting task of the store's repository waits on, one TaskWait per task,
 // sorted by task id. A task that waits on nothing is left out.
-func All(ctx context.Context, s *store.Store, _ Options) ([]TaskWait, error) {
+func All(ctx context.Context, s *store.Store, o Options) ([]TaskWait, error) {
 	sums, err := s.TaskSummaries(ctx, "")
 	if err != nil {
 		return nil, fmt.Errorf("list the tasks for what they wait on: %w", err)
@@ -54,13 +63,13 @@ func All(ctx context.Context, s *store.Store, _ Options) ([]TaskWait, error) {
 			ids = append(ids, t.ID)
 		}
 	}
-	return derive(ctx, s, ids)
+	return derive(ctx, s, ids, o)
 }
 
 // Of returns what task id waits on, the same as All does for it; ok is false when it waits on
 // nothing.
-func Of(ctx context.Context, s *store.Store, id string, _ Options) (w TaskWait, ok bool, err error) {
-	ws, err := derive(ctx, s, []string{id})
+func Of(ctx context.Context, s *store.Store, id string, o Options) (w TaskWait, ok bool, err error) {
+	ws, err := derive(ctx, s, []string{id}, o)
 	if err != nil || len(ws) == 0 {
 		return TaskWait{}, false, err
 	}
@@ -68,7 +77,7 @@ func Of(ctx context.Context, s *store.Store, id string, _ Options) (w TaskWait, 
 }
 
 // derive returns the waits of those of the tasks ids that wait, sorted by task id.
-func derive(ctx context.Context, s *store.Store, ids []string) ([]TaskWait, error) {
+func derive(ctx context.Context, s *store.Store, ids []string, o Options) ([]TaskWait, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -80,7 +89,7 @@ func derive(ctx context.Context, s *store.Store, ids []string) ([]TaskWait, erro
 	if err != nil {
 		return nil, fmt.Errorf("read which claimed tasks wait for a gate slot: %w", err)
 	}
-	d := deriver{s: s, approvals: approvals, claims: claims}
+	d := deriver{s: s, opts: o, approvals: approvals, claims: claims}
 	var out []TaskWait
 	for _, id := range ids {
 		t, err := s.GetTask(ctx, id)
@@ -91,9 +100,14 @@ func derive(ctx context.Context, s *store.Store, ids []string) ([]TaskWait, erro
 		if err != nil {
 			return nil, err
 		}
-		if !w.IsZero() {
-			out = append(out, TaskWait{TaskID: id, Status: t.Status, Wait: w})
+		if w.IsZero() {
+			continue
 		}
+		why, err := d.dead(ctx, t, w)
+		if err != nil {
+			return nil, fmt.Errorf("tell whether what %s waits on can still happen: %w", id, err)
+		}
+		out = append(out, TaskWait{TaskID: id, Status: t.Status, Wait: w, Dead: why != "", Why: why})
 	}
 	slices.SortFunc(out, func(a, b TaskWait) int { return strings.Compare(a.TaskID, b.TaskID) })
 	return out, nil
@@ -102,6 +116,7 @@ func derive(ctx context.Context, s *store.Store, ids []string) ([]TaskWait, erro
 // deriver holds what derive reads once for all tasks.
 type deriver struct {
 	s         *store.Store
+	opts      Options
 	approvals map[string]store.Wait
 	claims    map[string]store.TaskClaim
 }
@@ -158,14 +173,18 @@ func (d deriver) blockWait(ctx context.Context, t store.Task) (store.Wait, error
 	return store.Wait{Kind: store.WaitOperator, Detail: t.Reason}, nil
 }
 
-// restackWait is the wait of task id, which waits to restack, on its first dependency: the task
-// it is restacked onto.
+// restackWait is the wait of task id, which waits to restack, on its first dependency that has
+// not landed: a landed one has nothing left to move. Once all of them landed the next pass
+// restacks the task, as every pass retries it.
 func (d deriver) restackWait(ctx context.Context, id string) (store.Wait, error) {
-	deps, err := d.s.TaskDeps(ctx, id)
+	unlanded, err := d.unlanded(ctx, id)
 	if err != nil {
-		return store.Wait{}, fmt.Errorf("read the dependencies of %s for the parent its restack waits on: %w", id, err)
+		return store.Wait{}, err
 	}
-	return store.Wait{Kind: store.WaitParent, For: store.WaitForRestack, Tasks: deps[:min(1, len(deps))]}, nil
+	if len(unlanded) == 0 {
+		return store.Wait{Kind: store.WaitPass}, nil
+	}
+	return store.Wait{Kind: store.WaitParent, For: store.WaitForRestack, Tasks: unlanded[:1]}, nil
 }
 
 // unlanded lists the dependencies of task id that have not landed.
