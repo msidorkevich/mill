@@ -203,7 +203,7 @@ func TestProfileFilesGradleSparesDaemon(t *testing.T) {
 func TestProfileFilesGoRerun(t *testing.T) {
 	t.Parallel()
 	r := load(t, "go").Rerun
-	if r == nil || r.Cmd != "go test -run {tests} {args}" {
+	if r == nil || r.Cmd != "go test -v -run {tests} {args}" {
 		t.Fatalf("rerun = %+v", r)
 	}
 	tests := []struct {

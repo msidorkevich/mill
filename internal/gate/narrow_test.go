@@ -51,14 +51,14 @@ func TestNarrowCommandBuildsTheRerun(t *testing.T) {
 				{Package: "example.com/a", Name: "TestA", File: "go.json"},
 				{Package: "example.com/b", Name: "TestB", File: "go.json"},
 			},
-			want: `go test -run '^(TestA|TestB)$' example.com/a example.com/b`,
+			want: `go test -v -run '^(TestA|TestB)$' example.com/a example.com/b`,
 		},
 		{
 			name:   "match args when the packages are unknown",
 			rule:   goRule,
 			cmd:    "go test -count=1 ./...",
 			failed: []TestCase{{Name: "TestA"}, {Name: "TestB"}},
-			want:   `go test -run '^(TestA|TestB)$' -count=1 ./...`,
+			want:   `go test -v -run '^(TestA|TestB)$' -count=1 ./...`,
 		},
 		{
 			name: "gradle module from the report path",

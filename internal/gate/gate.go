@@ -92,6 +92,10 @@ type Options struct {
 	// Label names the gate's commands on the host (a herdr tab): command i is "<Label> <i>".
 	// Empty means "gate".
 	Label string
+	// OnRerun, when set, is called with the step text (see RerunStep) before a re-run of
+	// failed tests starts and with "" when it ended, however it ended. An error of it ends
+	// the gate with that error.
+	OnRerun func(ctx context.Context, step string) error
 	// TestReports lists globs, relative to Dir, of report files to read after each command
 	// (test_reports); * and ? match within a path segment, ** matches any number of them.
 	TestReports []string

@@ -12,6 +12,10 @@ var (
 	goFailedTest = regexp.MustCompile(`^\s*--- FAIL: (\S+) \(`)
 	goFailedPkg  = regexp.MustCompile(`^FAIL\t(\S+)`)
 	goPassedPkg  = regexp.MustCompile(`^ok\s*\t(\S+)`)
+	// goTestMarker is the line of go test -v that says which test the next output belongs to.
+	goTestMarker = regexp.MustCompile(`^=== (RUN|PAUSE|CONT|NAME|ATTR|ARTIFACTS)\s+(\S+)`)
+	// goTestLogLine is a line a test logged: indented, or after text printed without a newline.
+	goTestLogLine = regexp.MustCompile(`^[ \t]+\S|^\S.*    \S+\.go:\d+: `)
 )
 
 const (
@@ -86,21 +90,42 @@ func GoTestExcerpt(output string, names []string, maxLines int) string {
 	return strings.Join(out, "\n")
 }
 
-// goTestBlock returns each "--- FAIL: name" line with the indented lines that follow it.
+// goTestBlock returns each "--- FAIL: name" line with the lines the test logged: the indented
+// lines that follow it, and with -v those streamed before it, which the "=== " lines assign
+// to their test. What a test prints itself is left out, so that it cannot push the failure
+// message out of the excerpt.
 func goTestBlock(lines []string, name string) []string {
-	var block []string
-	in := false
+	var block, streamed []string
+	in := false      // after the FAIL line of name
+	running := false // the streamed output belongs to name
 	for _, line := range lines {
 		if m := goFailedTest.FindStringSubmatch(line); m != nil {
-			in = m[1] == name
+			in, running = m[1] == name, false
 			if in {
-				block = append(block, line)
+				block = append(append(block, line), streamed...)
+				streamed = nil
+			}
+			continue
+		}
+		if m := goTestMarker.FindStringSubmatch(line); m != nil {
+			in, running = false, m[2] == name
+			if running && m[1] == "RUN" {
+				streamed = nil
 			}
 			continue
 		}
 		trimmed := strings.TrimLeft(line, " \t")
-		indented := len(trimmed) < len(line)
-		in = in && indented && !strings.HasPrefix(trimmed, "--- ") && !strings.HasPrefix(trimmed, "=== ")
+		if strings.HasPrefix(trimmed, "--- ") || goFailedPkg.MatchString(line) || goPassedPkg.MatchString(line) {
+			in, running = false, false
+			continue
+		}
+		if running {
+			if goTestLogLine.MatchString(line) {
+				streamed = append(streamed, line)
+			}
+			continue
+		}
+		in = in && len(trimmed) < len(line) && !strings.HasPrefix(trimmed, "=== ")
 		if in {
 			block = append(block, line)
 		}
