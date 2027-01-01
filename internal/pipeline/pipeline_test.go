@@ -46,20 +46,7 @@ func setup(t *testing.T, checkCmd string, script runner.Script, tweak func(*conf
 		t.Skip("git not installed")
 	}
 	ctx := context.Background()
-	dir := t.TempDir()
-	root, _ := filepath.EvalSymlinks(dir)
-	if _, err := gitx.Run(ctx, root, "init", "-q", "-b", "main"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "README"), []byte("hi\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".mill/runs/\n.mill/mill.db*\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gitx.CommitAll(ctx, root, "initial"); err != nil {
-		t.Fatal(err)
-	}
+	root := PipelineTmplReadme.Copy(t)
 	paths := project.PathsAt(root)
 	if err := os.MkdirAll(paths.Runs, 0o755); err != nil {
 		t.Fatal(err)

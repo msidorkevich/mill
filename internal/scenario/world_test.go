@@ -86,6 +86,42 @@ type world struct {
 	armedRan bool
 }
 
+// scnTmplRepos holds the repositories every world starts from: work, on scnBase with its
+// first commit pushed to origin, its bare remote remote.git and the forge's clone of it.
+var scnTmplRepos = testenv.NewRepoTemplate(scnTmplBuild)
+
+// scnTmplBuild makes the repositories of scnTmplRepos in dir.
+func scnTmplBuild(dir string) error {
+	w := &world{} // for its git and commit helpers, which use no field
+	root, bare := filepath.Join(dir, "work"), filepath.Join(dir, "remote.git")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		return err
+	}
+	if _, err := w.git(root, "init", "-q", "-b", scnBase); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".mill/\n"), 0o644); err != nil {
+		return err
+	}
+	if _, err := w.git(root, "add", ".gitignore"); err != nil {
+		return err
+	}
+	if _, err := w.commit(root, "base.txt", "base\n", "init"); err != nil {
+		return err
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "--bare", bare},
+		{"remote", "add", "origin", bare},
+		{"push", "-q", "origin", scnBase},
+		{"clone", "-q", bare, filepath.Join(dir, "forge")},
+	} {
+		if _, err := w.git(root, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // scnWorld builds the world and publishes every task of the goal but the fan-in task d.
 func scnWorld(t *testing.T) *world {
 	t.Helper()
@@ -94,10 +130,11 @@ func scnWorld(t *testing.T) *world {
 	}
 	ctx := context.Background()
 	w := &world{t: t, home: t.TempDir(), ids: map[string]string{}, now: scnClock()}
-	w.root, _ = filepath.EvalSymlinks(t.TempDir())
+	repos := scnTmplRepos.Copy(t)
+	w.root = filepath.Join(repos, "work")
+	w.bare = filepath.Join(repos, "remote.git")
+	w.forge = filepath.Join(repos, "forge")
 	dir := t.TempDir()
-	w.bare = filepath.Join(dir, "remote.git")
-	w.forge = filepath.Join(dir, "forge")
 	w.state = filepath.Join(dir, "forge-state")
 	for _, d := range []string{filepath.Join(w.state, "prs"), filepath.Join(w.state, "ci"), filepath.Join(dir, "hooks")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -105,17 +142,8 @@ func scnWorld(t *testing.T) *world {
 		}
 	}
 
-	w.must(w.git(w.root, "init", "-q", "-b", scnBase))
-	if err := os.WriteFile(filepath.Join(w.root, ".gitignore"), []byte(".mill/\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	w.must(w.git(w.root, "add", ".gitignore"))
-	base, err := w.commit(w.root, "base.txt", "base\n", "init")
+	base, err := w.git(w.root, "rev-parse", "HEAD")
 	w.must(base, err)
-	w.must(w.git(w.root, "init", "-q", "--bare", w.bare))
-	w.must(w.git(w.root, "remote", "add", "origin", w.bare))
-	w.must(w.git(w.root, "push", "-q", "origin", scnBase))
-	w.must(w.git(dir, "clone", "-q", w.bare, w.forge))
 
 	w.paths = project.PathsAt(w.root)
 	w.paths.DB = filepath.Join(t.TempDir(), "mill.db")

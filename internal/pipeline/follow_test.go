@@ -47,21 +47,7 @@ func followSetup(t *testing.T, scripts map[string]runner.Script) *followEnv {
 		t.Skip("git not installed")
 	}
 	ctx := context.Background()
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gitx.Run(ctx, root, "init", "-q", "-b", "main"); err != nil {
-		t.Fatal(err)
-	}
-	for name, content := range map[string]string{"README": "hi\n", ".gitignore": ".mill/runs/\n.mill/mill.db*\n"} {
-		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := gitx.CommitAll(ctx, root, "initial"); err != nil {
-		t.Fatal(err)
-	}
+	root := pipeline.PipelineTmplReadme.Copy(t)
 	paths := project.PathsAt(root)
 	if err := os.MkdirAll(paths.Runs, 0o755); err != nil {
 		t.Fatal(err)
