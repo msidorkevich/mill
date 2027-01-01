@@ -14,6 +14,7 @@ const (
 	CommandCIFix     = "ci-fix"     // fix the failing CI of a task's pull request
 	CommandRetryHeld = "retry-held" // re-prepare a task that keeps its approval
 	CommandGate      = "gate"       // run a gate; a repository command when it has no task
+	CommandAgent     = "agent"      // run an agent of a task's pipeline
 )
 
 // Statuses of commands.
@@ -54,7 +55,8 @@ type Command struct {
 }
 
 // QueueSpec says what QueueCommand queues. TaskID is "" for a repository command, which
-// only a gate command may be. Key defaults to Kind+" "+TaskID and Input to {}.
+// only a gate command may be: an agent command, as a ci-fix or retry-held one, needs its task.
+// Key defaults to Kind+" "+TaskID and Input to {}.
 type QueueSpec struct {
 	Kind     string
 	TaskID   string
@@ -90,9 +92,9 @@ func (s *Store) withCommandScope(args ...any) []any {
 func (s *Store) QueueCommand(ctx context.Context, spec QueueSpec, at time.Time) (id int64, queued bool, err error) {
 	kind, taskID := spec.Kind, spec.TaskID
 	switch kind {
-	case CommandCIFix, CommandRetryHeld, CommandGate:
+	case CommandCIFix, CommandRetryHeld, CommandGate, CommandAgent:
 	default:
-		return 0, false, fmt.Errorf("queue command on %s: unknown kind %q; use %q, %q or %q", taskID, kind, CommandCIFix, CommandRetryHeld, CommandGate)
+		return 0, false, fmt.Errorf("queue command on %s: unknown kind %q; use %q, %q, %q or %q", taskID, kind, CommandCIFix, CommandRetryHeld, CommandGate, CommandAgent)
 	}
 	if taskID == "" && kind != CommandGate {
 		return 0, false, fmt.Errorf("queue %s command: the task id is empty; pass the task the command is for (only a %s command may be a repository command)", kind, CommandGate)
@@ -236,6 +238,26 @@ func (s *Store) SkipCommand(ctx context.Context, id int64, reason string, at tim
 	return s.endCommand(ctx, "skip", id, CommandSkipped, reason, "", at)
 }
 
+// SkipQueuedAgents ends the queued agent commands of task taskID other than except (0 for
+// none) as skipped at at, with reason as their outcome, and returns how many it ended. Running
+// commands are left alone.
+func (s *Store) SkipQueuedAgents(ctx context.Context, taskID string, except int64, reason string, at time.Time) (int, error) {
+	if taskID == "" {
+		return 0, errors.New("skip queued agent commands: the task id is empty; pass the task whose agent commands to skip")
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE commands SET status = ?, outcome = ?, ended_at = ?
+		WHERE kind = ? AND task_id = ? AND status = ? AND id != ? AND `+s.commandCond(""),
+		s.withCommandScope(CommandSkipped, reason, at.UTC().Format(timeLayout), CommandAgent, taskID, CommandQueued, except)...)
+	if err != nil {
+		return 0, fmt.Errorf("skip queued agent commands of %s: %w; check that the mill database is writable and retry", taskID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("skip queued agent commands of %s: %w; check that the mill database is readable and retry", taskID, err)
+	}
+	return int(n), nil
+}
+
 // endCommand ends the running command id in state; verb names the action in errors.
 func (s *Store) endCommand(ctx context.Context, verb string, id int64, state, outcome, resultRef string, at time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -259,9 +281,9 @@ func (s *Store) endCommand(ctx context.Context, verb string, id int64, state, ou
 		state, outcome, resultRef, at.UTC().Format(timeLayout), id); err != nil {
 		return fmt.Errorf("%s command %d: %w; check that the mill database is writable and retry", verb, id, err)
 	}
-	// Only a command that took its task's claim releases it: a gate command took none, and its
-	// holder may hold that claim for another running command of the task (the CI fixer whose
-	// pipeline queued the gate), which would otherwise lose it and be queued again as dead.
+	// Only a command that took its task's claim releases it: a gate or agent command took none, and
+	// its holder may hold that claim for another running command of the task (the CI fixer whose
+	// pipeline queued it), which would otherwise lose it and be queued again as dead.
 	if holder != "" && takesTaskClaim(kind, taskID) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM task_claims WHERE task_id = ? AND owner = ?`, taskID, holder); err != nil {
 			return fmt.Errorf("%s command %d: release the claim on %s: %w; check that the mill database is writable and retry", verb, id, taskID, err)
