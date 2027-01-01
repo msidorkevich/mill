@@ -120,7 +120,9 @@ func TestE2EVerifierSendBackAfterRebaseResolutionFails(t *testing.T) {
 	}
 
 	impl := `{"save_prompt": ` + strconv.Quote(saved) + `, "output": {"summary": "s", "files_changed": [], "notes": ""}, "files": {"clash.txt": "main\ntask\nfixed\n"}}`
+	// The attempt rebases onto the moved base before its gate, as one squashed commit.
 	evsSetTaskScript(t, root, "g2/s", `{"implementer": [`+impl+`],
+  "resolver": [{"output": {"summary": "kept both sides", "resolved": []}, "files": {"clash.txt": "main\ntask\nfixed\n"}}],
   "verifier": [{"output": {"verdict": "pass", "summary": "ok", "findings": []}}]}`)
 	if r = groupBRun(t, root, "run", "g2"); r.code != ExitOK {
 		t.Fatalf("run: %+v", r)

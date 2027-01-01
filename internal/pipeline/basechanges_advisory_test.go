@@ -11,7 +11,7 @@ import (
 
 func TestVerificationProceedsWhenBaseCommitIsMissing(t *testing.T) {
 	t.Parallel()
-	e := ownedTaskEnv(t, func(string) error { return nil }, verdict("pass"), verdict("pass"))
+	e := ownedTaskEnv(t, verdict("pass"), verdict("pass"))
 	const id = "owner"
 	ctx := context.Background()
 	if out := e.run(t, id); out.Status != store.TaskVerified {
@@ -51,11 +51,14 @@ func TestVerificationProceedsWhenBaseCommitIsMissing(t *testing.T) {
 
 func TestBaseChangesFailsWhenEventCannotBeRecorded(t *testing.T) {
 	t.Parallel()
-	e := ownedTaskEnv(t, commitOwnedFileOnBase, verdict("pass"))
+	e := ownedTaskEnv(t, verdict("pass"))
 	const id = "owner"
 	ctx := context.Background()
 	if out := e.run(t, id); out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
+	}
+	if err := commitOwnedFileOnBase(e.root); err != nil {
+		t.Fatal(err)
 	}
 	task, err := e.p.Store.GetTask(ctx, id)
 	if err != nil {

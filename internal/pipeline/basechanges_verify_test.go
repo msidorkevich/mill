@@ -15,24 +15,8 @@ import (
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
-// afterImplement runs then once the implementer has returned: the task has started and has
-// not been verified yet.
-type afterImplement struct {
-	runner.Runner
-	then func() error
-}
-
-func (a afterImplement) Run(ctx context.Context, req runner.Request) (runner.Result, error) {
-	res, err := a.Runner.Run(ctx, req)
-	if err == nil && req.Role == runner.RoleImplementer {
-		err = a.then()
-	}
-	return res, err
-}
-
-// ownedTaskEnv is an env with task "owner", which owns hello.txt, and then run between its
-// implementer and its verifier.
-func ownedTaskEnv(t *testing.T, then func(root string) error, verdicts ...runner.Step) *env {
+// ownedTaskEnv is an env with task "owner", which owns hello.txt.
+func ownedTaskEnv(t *testing.T, verdicts ...runner.Step) *env {
 	t.Helper()
 	e := setup(t, `grep -q hello hello.txt`, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
@@ -43,7 +27,6 @@ func ownedTaskEnv(t *testing.T, then func(root string) error, verdicts ...runner
 	if err := e.p.Store.CreateTask(context.Background(), spec); err != nil {
 		t.Fatal(err)
 	}
-	e.p.Runner = afterImplement{e.fake, func() error { return then(e.root) }}
 	return e
 }
 
@@ -77,10 +60,13 @@ func baseChangedEvents(t *testing.T, e *env, id string) []map[string]any {
 
 func TestVerifierPromptGetsBaseChangesForOwnedFile(t *testing.T) {
 	t.Parallel()
-	e := ownedTaskEnv(t, commitOwnedFileOnBase, verdict("pass"), verdict("pass"))
+	e := ownedTaskEnv(t, verdict("pass"), verdict("pass"))
 	const id = "owner"
 	if out := e.run(t, id); out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
+	}
+	if err := commitOwnedFileOnBase(e.root); err != nil {
+		t.Fatal(err)
 	}
 	br, err := e.p.Store.GetBranch(context.Background(), id)
 	if err != nil {
@@ -90,7 +76,7 @@ func TestVerifierPromptGetsBaseChangesForOwnedFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The second verification is the keeper's.
+	// The second verification is the keeper's: the base moved after the attempt's own.
 	if _, stop, err := e.p.Verify(context.Background(), id); err != nil || stop != "" {
 		t.Fatalf("Verify: stop=%q err=%v", stop, err)
 	}
@@ -99,24 +85,25 @@ func TestVerifierPromptGetsBaseChangesForOwnedFile(t *testing.T) {
 	if len(ps) != 2 {
 		t.Fatalf("verifier prompts = %d", len(ps))
 	}
-	for _, p := range ps {
-		_, section, ok := strings.Cut(p, "Changed on the base since this task started")
-		if !ok || !strings.Contains(section, "hello.txt") || !strings.Contains(section, "1 file changed") {
-			t.Fatalf("prompt lacks the base changes:\n%s", p)
-		}
+	const heading = "Changed on the base since this task started"
+	if strings.Contains(ps[0], heading) {
+		t.Fatalf("the attempt's prompt has base changes, though the base had not moved:\n%s", ps[0])
+	}
+	_, section, ok := strings.Cut(ps[1], heading)
+	if !ok || !strings.Contains(section, "hello.txt") || !strings.Contains(section, "1 file changed") {
+		t.Fatalf("prompt lacks the base changes:\n%s", ps[1])
 	}
 	events := baseChangedEvents(t, e, id)
-	if len(events) != 2 {
+	if len(events) != 1 {
 		t.Fatalf("base-changed events = %v", events)
 	}
-	for i, ev := range events {
-		files, _ := json.Marshal(ev["files"])
-		if ev["attempt"] != float64(i+1) || ev["base"] != "main" || ev["from"] != br.BaseSHA || ev["to"] != tip ||
-			!slices.Equal(files, []byte(`["hello.txt"]`)) {
-			t.Fatalf("event %d = %v", i, ev)
-		}
+	ev := events[0]
+	files, _ := json.Marshal(ev["files"])
+	if ev["attempt"] != float64(2) || ev["base"] != "main" || ev["from"] != br.BaseSHA || ev["to"] != tip ||
+		!slices.Equal(files, []byte(`["hello.txt"]`)) {
+		t.Fatalf("event = %v", ev)
 	}
-	// Nothing is rebased: the task branch stays where it was.
+	// Verify rebases nothing: the task branch stays where it was.
 	head, err := gitx.RevParse(context.Background(), br.Worktree, "HEAD")
 	if err != nil || head != br.HeadSHA {
 		t.Fatalf("head = %s, want %s (%v)", head, br.HeadSHA, err)

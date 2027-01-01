@@ -389,10 +389,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, fmt.Errorf("prepare worktree: %w", err)
 	}
-	startSHA := br.StartSHA
-	if startSHA == "" {
-		startSHA = br.BaseSHA
-	}
+	startSHA := branchStart(br)
 	p.logf("%s: worktree %s on %s (base %s @%s)", t.ID, br.Worktree, br.Name, br.Base, strx.ShortN(br.BaseSHA, 10))
 
 	prev, err := p.Store.MaxAttemptN(ctx, t.ID)
@@ -441,7 +438,11 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	var verFindings []prompt.Finding
 	var resumed bool
 	if !following {
-		out, verFindings, resumed, done, err = p.resume(ctx, t, br, startSHA, prev, limits, out)
+		var at int
+		if at, err = p.resumeAttempt(ctx, t.ID, prev); err != nil {
+			return out, err
+		}
+		out, verFindings, resumed, done, err = p.resume(ctx, t, br, startSHA, at, limits, out)
 		if err != nil || done {
 			return out, err
 		}
@@ -488,11 +489,14 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 
 	slot := AgentSlotFrom(ctx)
 	// transient is set when the latest attempt ended on a transient implementer error.
-	// reran counts the attempt numbers verifier re-runs took: they are not implementer attempts.
+	// reran counts the attempt numbers verifier re-runs and resolver runs took: they are not
+	// implementer attempts.
 	var transient bool
 	// uncounted counts the attempts that failed with only new verifier findings: they do not use up max_attempts.
 	reran, uncounted := 0, 0
-	for n := prev + 1; n <= prev+p.Cfg.MaxAttempts+extra+reran+uncounted; n++ {
+	// taken counts the numbers after n that the resolver runs of attempt n took.
+	taken := 0
+	for n := prev + 1; n <= prev+p.Cfg.MaxAttempts+extra+reran+uncounted; n, reran, taken = n+1+taken, reran+taken, 0 {
 		gateOnly := gateFirst && n == prev+1
 		if !gateOnly {
 			out.Attempts++
@@ -667,6 +671,45 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				continue
 			}
 
+		}
+
+		// rebase: the gate checks the change on the current tip of its base, as CI will.
+		var conflict *prompt.Finding
+		br, _, conflict, err = p.rebaseBeforeGate(ctx, t, br)
+		var se *stoppedError
+		if errors.As(err, &se) {
+			out.RateLimited, out.ResetsAt, out.LimitRunner, out.Unreachable = se.rateLimited, se.resetsAt, se.limitRunner, se.unreachable
+			return p.block(ctx, t.ID, store.PhaseImplement, se.stop, out, nil)
+		}
+		if host.IsHostFailure(err) {
+			out.HostFailed = true
+			return p.block(ctx, t.ID, store.PhaseImplement, HostReason(err.Error()), out, nil)
+		}
+		if err != nil {
+			return out, fmt.Errorf("rebase attempt %d before its gate: %w", n, err)
+		}
+		startSHA = branchStart(br)
+		last, err := p.Store.MaxAttemptN(ctx, t.ID)
+		if err != nil {
+			return out, err
+		}
+		switch {
+		case gateOnly && last >= n:
+			// A gate-only attempt has no attempt row, so the resolver took its number: it goes
+			// on as the next free one.
+			reran += last + 1 - n
+			n = last + 1
+			logDir = filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))
+		case last > n:
+			taken = last - n
+		}
+		if conflict != nil {
+			p.logf("%s a%d rebase    FAIL: %s", t.ID, n, strx.OneLineMax(conflict.Issue, 160))
+			findings = []prompt.Finding{*conflict}
+			if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
+				return out, err
+			}
+			continue
 		}
 
 		// owns
@@ -945,12 +988,17 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			n: n, br: br, startSHA: startSHA, logDir: logDir, gate: g, outside: outside, flaky: flaky,
 			implModel: implModel, limits: limits,
 		}
+		if taken > 0 {
+			// The verifier runs after the resolver: its number follows the resolver's.
+			v.n = n + taken + 1
+			v.logDir = filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", v.n))
+		}
 		out, findings, done, err = p.verify(ctx, t, &v, out)
 		if err != nil || done {
 			return out, err
 		}
 		reran += v.n - n
-		n = v.n
+		n, taken = v.n, 0
 		if reason, err := p.uncountedReason(ctx, t.ID, n, findings, uncounted < p.Cfg.MaxAttempts); err != nil {
 			return out, err
 		} else if reason != "" {
@@ -965,6 +1013,29 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		return p.block(ctx, t.ID, "", fmt.Sprintf("transient agent errors (API timeouts or overload) exhausted the %d attempt(s); run again later with `mill run --retry-blocked`", p.Cfg.MaxAttempts), out, nil)
 	}
 	return p.block(ctx, t.ID, "", fmt.Sprintf("not verified after %d attempt(s); see `mill task show %s` for the last findings", p.Cfg.MaxAttempts, t.ID), out, nil)
+}
+
+// resumeAttempt returns the attempt number a run resumes at, where n is the highest one of the
+// task: n itself, or the next one when a resolver run took n.
+func (p *Pipeline) resumeAttempt(ctx context.Context, taskID string, n int) (int, error) {
+	attempts, err := p.Store.Attempts(ctx, taskID)
+	if err != nil {
+		return 0, fmt.Errorf("read the attempts of %s to decide where to resume: %w", taskID, err)
+	}
+	resolved := false
+	for _, a := range attempts {
+		if a.N != n {
+			continue
+		}
+		if a.Role != string(runner.RoleResolver) {
+			return n, nil
+		}
+		resolved = true
+	}
+	if resolved {
+		return n + 1, nil
+	}
+	return n, nil
 }
 
 // offeredPatch returns the patch saved for implementer attempt n, read and cut to
@@ -2580,6 +2651,9 @@ func (p *Pipeline) NextRunner(ctx context.Context, taskID string) (string, error
 	}
 	n, err := p.Store.MaxAttemptN(ctx, taskID)
 	if err != nil {
+		return "", err
+	}
+	if n, err = p.resumeAttempt(ctx, taskID, n); err != nil {
 		return "", err
 	}
 	if _, ok, err := p.resumeGate(ctx, t, br, n); err != nil {
