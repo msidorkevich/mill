@@ -5310,6 +5310,46 @@ docs task ticks it and moves it into the goal's section.
   the CPU time was system time: test helpers run git, shells and `mill` itself many times per
   test. Shared fixtures (one template repository copied per test) and fewer subprocesses per test
   would make every gate cheaper.
+
+  Measured on 2027-01-01 at 4b6966b0 (no database or git repository templates), 12 CPUs,
+  `-count=1 -tags e2e`. Ranking run (`go test -json ./...`, load 2 at the start, 28 at the end):
+  7m07s wall, 1468 s user + 1018 s system CPU. Slowest packages: `internal/cli` 425 s, `hooks`
+  176 s, `internal/keeper` 156 s, then `internal/pipeline` 149 s. That run had 32 failed tests
+  ("no such file or directory" in test temp directories, in three bursts, cause not found). Each
+  of the three packages passed when run alone, on a machine other work had loaded:
+
+  | | `internal/cli` | `hooks` | `internal/keeper` |
+  |---|---|---|---|
+  | Load average, start to end | 37 to 149 | 149 to 132 | 132 to 119 |
+  | Wall | 411 s | 130 s | 86 s |
+  | CPU, user + system | 727 + 482 s | 33 + 33 s | 123 + 150 s |
+  | Tests with subtests (top-level) | 1161 (1062) | 379 (223) | 415 (367) |
+  | Fresh databases (schema migrations) | 1046 | 0 | 397 |
+  | `store.Open` per fresh database, mean wall / CPU | 228 / about 80 ms | none | 132 / about 70 ms |
+  | `store.Open`, CPU and share of all CPU (all opens) | 107 s, about 8% | none | 29 s, about 11% |
+  | git processes started by Go (with git's own children) | 115747 (135031) | 100 (100) | 37295 (47154) |
+  | git summed wall / CPU | 1391 / 503 s | 1.0 / 0.5 s | 280 / 167 s |
+  | Other subprocesses: count, summed wall / CPU | `nice` 3473, 100 / 22 s; `ps` 825, 10 / 4 s; `sh` 712, 37 / 13 s; other 134, 27 / 10 s | `sh` 350, 81 / 55 s; `shellcheck` 4, 3 / 3 s | `sh` 691, 9 / 6 s; `nice` 382, 4 / 2 s; `ps` 19, 0.2 / 0.1 s |
+  | Waits: CPUs busy on average (CPU / wall) | 2.9 of 12 | 0.5 of 12 | 3.2 of 12 |
+  | Waits: subprocess wall minus CPU, summed | about 1010 s | about 26 s | about 118 s |
+
+  How the numbers were obtained: wall and CPU from `/usr/bin/time` around one package's `go
+  test` (build cache warm); tests counted from the ranking run's JSON. The database and process
+  rows come from a second, instrumented run of each package (load not sampled at its start; 55,
+  42 and 30 at the ends): a `go test -overlay` copy of `os/exec` and `store.Open` that logged
+  each process and open, plus `GIT_TRACE2_EVENT` for git's children (its count of top-level git
+  processes agrees: exactly for `hooks` and `keeper`, within 4 for `cli`). Summed times
+  overlap, because processes run in parallel, and grow with load. Process CPU includes waited-for
+  children; processes that shell scripts start are not counted, which matters most for `hooks`.
+  `store.Open` CPU comes from a CPU profile of the test process; its share of all CPU and the CPU
+  per fresh open are estimates (the `cli` per-open figure is `migrate`'s 85 s over 1046). Time
+  blocked inside the test process: not measured (the block profile is almost all tests queued
+  for a parallel slot). One `cli` test failed in the instrumented run only
+  (`TestSyncLookupCacheStartsFewerGitProcessesWithSameOutcome`, which reads its own trace2 file;
+  probably the tracing variable).
+
+  So in `cli` and `keeper` git is the largest cost (about 40% and 65% of CPU), well ahead of
+  migrations (about 10%); `hooks` uses neither much and spends its CPU in shell scripts.
 - [ ] Finding 383: a task is gated on the base it was prepared on, and CI is the first to test it on
   the current base. g198/pipeline-task-gate-command was prepared on 40d6cc9; #1568 then deleted
   `CommandKeeperGate`, which one of its tests used, and #1572 changed `mill run`'s command
