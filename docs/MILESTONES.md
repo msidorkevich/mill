@@ -582,23 +582,31 @@ and M13 moves them first.
    purity check (CO3). The command types the core returns and the shell carries out are defined.
    From this step all new decision code goes into the core. CLAUDE.md and the planner prompt
    state the rule and the test layers (TS4, TS5).
-2. **State machines.** Goal, task, attempt, review, command and combined check become core state
+2. **Fixed values are types.** Every fixed value set becomes a named type (CO7), starting with
+   the wait kind M12 step 2 stores as a string, then task, goal and command states, phases and
+   command kinds, which the state machines of the next step need. The store and the JSON
+   decoders reject unknown values, display text moves to methods, and `make check` runs the
+   exhaustiveness check and the untyped-constant check.
+3. **State machines.** Goal, task, attempt, review, command and combined check become core state
    machines with transition functions (CO4). `mill doctor` checks the stored state against them
    (CO5), and the test of CO6 runs in the gate.
-3. **The pass's decisions move.** The pure decisions M12 step 5 left in the keeper and the
+4. **The pass's decisions move.** The pure decisions M12 step 5 left in the keeper and the
    scheduler move into the core; their tests move with them, and the end-to-end tests that only
    covered those decisions are deleted.
-4. **The remaining decisions move, one area per goal:** the CI fix (unrelated failure, real
+5. **The remaining decisions move, one area per goal:** the CI fix (unrelated failure, real
    failure or stale base), the combined check (next probe or verdict), the scheduler (what
    starts next), the pipeline attempt (re-run, triage, retry, block) and the planner's checks.
    Each goal deletes the shell code and the tests it replaces, and splits the commands it touches
    out of `internal/cli` into smaller packages.
 
-**Requirements:** CO1–CO6, TS4, TS5.
+**Requirements:** CO1–CO7, TS4, TS5.
 **Exit criteria:**
 
 - `make check` fails on a core package that imports an effectful package or calls an effectful
   function, directly or through another package;
+- every fixed value set is a named type; the store rejects a stored value outside its set, and
+  `make check` fails on a non-exhaustive `switch` over such a type and on an untyped string
+  constant group in the store, the core or the shell;
 - every domain model is a state machine whose illegal transitions return an error, and
   `mill doctor` names a stored record that breaks its machine or an invariant;
 - the test of CO6 passes: every non-terminal state has an exit that needs no person, except

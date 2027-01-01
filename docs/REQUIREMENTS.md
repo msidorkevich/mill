@@ -464,6 +464,14 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 - **CO6. Every wait has a way out.** A test enumerates every non-terminal state of every machine
   and fails unless each has a transition that needs no person, except waiting for a merge and
   the states that name the operator as their reason.
+- **CO7. Fixed values are types.** Every closed set of values (task, goal, command and review
+  states, phases, wait kinds, command kinds, event kinds, block-clear kinds, CI results) is a
+  named type with one constant per value, never a bare `string` field or an untyped constant.
+  The store and the JSON decoders reject a value outside the set when they read it, and name the
+  value and the set. The text shown to a person comes from a method of the type, so a label can
+  change without changing stored data. `make check` fails on a `switch` over such a type that
+  misses a value without a `default`, and on an untyped string constant group in a package
+  under `internal/store`, `internal/core` or `internal/shell`.
 
 ### Hooks (HK)
 
