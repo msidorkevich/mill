@@ -993,9 +993,9 @@ what is on its base.
 
 **One gate engine.** Every gate goes through the same engine: the task gate (`mill run`,
 `mill task run`), the merge check, the gates that publishing, `mill sync` and `mill keep` re-run
-after a restack, the gates of `mill task rebase`'s restore, and the `mill keep` combined check. Three
-of them are queued as gate commands: the task gate, the keeper's re-gate and the combined probe under
-`mill run` (see **Gate commands** under Queued keeper work). The others run the same engine in-process.
+after a restack, the gates of `mill task rebase`'s restore, and the `mill keep` combined check. Four
+of them are queued as gate commands: the task gate, the keeper's re-gate, the publish gate and the combined
+probe under `mill run` (see **Gate commands** under Queued keeper work). The others run the same engine in-process.
 The gates of `mill sync` and `mill task rebase`'s restore run on the configured host (`host.kind`),
 as `mill keep`'s do, rather than as plain hidden processes. The engine's steps come in this order:
 reuse (a tree that already passed is not run again), slot (wait for a `max_parallel_gates` slot), run,
@@ -3009,9 +3009,10 @@ hold up the rest of the pass. A queued gate command gets a free `max_parallel_ga
 first gate (see [REFERENCE.md](REFERENCE.md#gate-commands-gate-slots-and-the-combined-check)). `mill needs` and
 the dashboard show that work while it is queued or running (see [Needs you](#needs-you-mill-needs)).
 
-**Gate commands.** A gate is a command of kind `gate` in the command queue, keyed `gate <commit>`. Three
+**Gate commands.** A gate is a command of kind `gate` in the command queue, keyed `gate <commit>`. Four
 things queue one: the task gate (`mill run` and `mill task run`, priority 0), the re-gate of a restacked task (priority
-1, queued by the keeper's pass, including the sync step it runs under `mill run`), and a combined-check probe (priority 1, on the merge kept alive by
+1, queued by the keeper's pass, including the sync step it runs under `mill run`), the gate a task needs at its head to be published (priority 1,
+under `mill run`; it waits for a re-gate of the same head instead of queueing a second one), and a combined-check probe (priority 1, on the merge kept alive by
 `refs/mill/combined/<n>`). `mill run` runs the queued gate commands through its scheduler's executor. A
 stand-alone `mill task run` starts its own gate executor around its attempt and runs its task's gate
 through it; when a scheduler runs, the scheduler's executor does. The task gate's result is still the `task-gate`

@@ -51,6 +51,9 @@ type TriageOutcome struct {
 	// failing test, or failed only in packages whose go test binary ran past its -timeout,
 	// and that passed on a re-run: the machine's load, not flaky.
 	Load []string
+	// ThirdRun holds the commands whose first two runs failed on different tests, so that a
+	// third run decided whether they are flaky.
+	ThirdRun []string
 	// Failed holds the indexes into Gate.Commands of the commands that ran and still fail
 	// after the re-runs; Unstarted those no host could start.
 	Failed    []int
@@ -474,6 +477,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 			// Two runs failing on different tests say nothing yet: a third run decides.
 			ro.Cmds = narrowCmds(tr.Narrow, g, disjoint, second)
 			ro.LogDir = filepath.Join(opts.LogDir, "rerun2")
+			out.ThirdRun = triageCmdsAt(g, disjoint)
 			covered = nil
 			for _, i := range disjoint {
 				covered = append(covered, []CmdResult{g.Commands[i], second[i]})
@@ -624,6 +628,7 @@ func triageSkipped(ctx context.Context, tr *Triage, opts Options, leftovers Left
 	next.Flaky = append(slices.Clone(out.Flaky), next.Flaky...)
 	next.FlakyRuns = append(slices.Clone(out.FlakyRuns), next.FlakyRuns...)
 	next.Load = append(slices.Clone(out.Load), next.Load...)
+	next.ThirdRun = append(slices.Clone(out.ThirdRun), next.ThirdRun...)
 	next.FlakyTests = flakyTestsByCmd(next.FlakyRuns)
 	return next, err
 }

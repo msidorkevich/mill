@@ -343,3 +343,30 @@ func TestCommandStartedAndEndedEventsAreAppendedOncePerCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestGateAKeeperItemWaitsForStartsWhenMaxInFlightIsReached(t *testing.T) {
+	t.Parallel()
+	s, g, _ := exqGoal(t)
+	k := store.TaskID(g, "k")
+	exqStatus(t, s, store.TaskID(g, "h"), store.TaskRunning, store.TaskVerified)
+	kw := exqNew(s)
+	item := kwQueue(t, s, store.CommandRetryHeld, k)
+	limits := func() (int, int, int) { return 1, 1, 1 }
+	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 1, Limits: limits, Sleep: pollSleep}
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Commands: kw})
+
+	exqWant(t, kw.exqStart(t, ended), item)
+	// The item fills max_in_flight 1 and waits for the gate of k2, a dependent it publishes: that
+	// gate starts anyway.
+	gate, _, err := s.QueueCommand(context.Background(), store.QueueSpec{Kind: store.CommandGate, TaskID: store.TaskID(g, "k2"), Priority: 1}, kwAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exqWant(t, kw.exqStart(t, ended), gate)
+	kw.end(gate) <- exqEnd{}
+	testenv.EventuallyUntil(t, "k2's gate to be recorded done", func() bool {
+		return kwItem(t, s, gate).State == store.CommandDone
+	}, ended)
+	kw.end(item) <- exqEnd{}
+	waitAll(t, ch)
+}

@@ -14,15 +14,15 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// ldpRepo is rwRepo with a's check replaced by a script in dir: once a's worktree holds the
-// resolution of its conflict with main (the keeper restacked it), the script says so in
+// ldpRepo is rwRepo with a's check replaced by a script in dir: once the gated commit holds
+// the resolution of a's conflict with main (the keeper restacked it), the script says so in
 // dir/started and waits for dir/landed. The fake resolver resolves that conflict.
 func ldpRepo(t *testing.T, dir string) (root, bare string) {
 	t.Helper()
 	gate := filepath.Join(dir, "gate.sh")
-	testenv.WriteExecutable(t, gate, []byte("#!/bin/sh\ncase \"$PWD\" in */g2/a)\n  if grep -q resolved w.txt; then\n"+
-		"    touch "+testenv.Quote(filepath.Join(dir, "started"))+"\n"+
-		"    { "+testenv.WaitForFileUntilGoneScript(dir, "landed")+"; } || exit 1\n  fi;;\nesac\ntest -f w.txt\n"))
+	testenv.WriteExecutable(t, gate, []byte("#!/bin/sh\nif grep -q resolved w.txt; then\n"+
+		"  touch "+testenv.Quote(filepath.Join(dir, "started"))+"\n"+
+		"  { "+testenv.WaitForFileUntilGoneScript(dir, "landed")+"; } || exit 1\nfi\ntest -f w.txt\n"))
 	script := `{"tasks": {"g2/a": {
 		"implementer": [{"output": {"summary": "s", "files_changed": [], "notes": ""}, "files": {"w.txt": "w\n"}}],
 		"verifier": [{"output": {"verdict": "pass", "summary": "ok", "findings": []}},

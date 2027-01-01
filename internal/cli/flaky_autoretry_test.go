@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
@@ -303,7 +305,59 @@ func (h autoRetryRepo) runUntilNothingIsWatched(t *testing.T, onRetried func()) 
 	if want := "g1/a: its flaky fix " + fix + " landed; retried: verified"; !strings.Contains(r.stdout, want) {
 		t.Fatalf("output lacks %q: %+v", want, r)
 	}
+	h.wantGateCommand(t)
 	return r
+}
+
+// wantGateCommand checks that the gate of g1/a's retry was a gate command, which passed. The
+// syncs that set the repository up queue none.
+func (h autoRetryRepo) wantGateCommand(t *testing.T) {
+	t.Helper()
+	c, ok, err := h.rs.LatestEndedCommand(context.Background(), store.CommandGate, "g1/a")
+	if err != nil || !ok {
+		t.Fatalf("no gate command of g1/a ended (%v): its retry gated it outside the queue", err)
+	}
+	var in gatecmd.Input
+	if err := json.Unmarshal(c.Input, &in); err != nil {
+		t.Fatal(err)
+	}
+	if in.Label != "g1/a sync gate" || c.State != store.CommandDone {
+		t.Errorf("gate command = %q, %s (%s); want the sync gate done", in.Label, c.State, c.Outcome)
+	}
+}
+
+func TestFlakyAutoRetryByTheMergeTimerGatesThroughOneGateCommand(t *testing.T) {
+	t.Parallel()
+	h := newAutoRetryRepo(t, "TestX")
+	h.land(t, "TestX")
+	gates, _ := h.gates(t)
+	paths := project.PathsAt(h.root)
+	cfg, err := config.Load(paths.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testenv.HangContext(t)
+	retried := make(chan struct{})
+	out := &syncBuffer{}
+	env := Env{Stdout: out, Stderr: out, Dir: h.root, MergeWait: func(ctx context.Context, _ time.Duration) bool {
+		close(retried) // called once: it returns only when the timer stops
+		<-ctx.Done()
+		return false
+	}}
+	chRunGateQueue(t, ctx, h.rs, cfg, paths)
+	// The step is not started, so the checks start no keeper pass: only the timer retries.
+	step := &runKeeperStep{env: env, s: h.rs, cfg: cfg, paths: paths, claimer: store.NewClaimer("run-sync")}
+	stop := startMergeTimer(ctx, env, h.rs, cfg, paths, "", nil, step)
+	defer stop()
+	testenv.ReceiveUntil(t, "the merge timer's retry to end", retried, testenv.End{What: "the merge timer", C: step.timerEnd})
+
+	if tk := h.task(t, "g1/a"); tk.Status != h.from {
+		t.Fatalf("g1/a = %s (%s), want %s again\n%s", tk.Status, tk.Reason, h.from, out)
+	}
+	if n, _ := h.gates(t); n != gates+1 {
+		t.Errorf("gates = %d, want %d: the retry gates the task once\n%s", n, gates+1, out)
+	}
+	h.wantGateCommand(t)
 }
 
 func TestFlakyAutoRetryAfterTheLastGoalLandedRunsTheDependents(t *testing.T) {

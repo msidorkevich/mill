@@ -1224,15 +1224,28 @@ narrowed runs whole.
 ## Gate commands, gate slots and the combined check
 
 A gate is a command of kind `gate` in the command queue, keyed `gate <commit>`: it runs `check_cmd`
-(and the task's `checks`) on that commit in a worktree and records the result by tree. Three kinds of
+(and the task's `checks`) on that commit in a worktree and records the result by tree. Four kinds of
 caller queue one:
 
 - the task gate, queued for a task's attempt by `mill run` and `mill task run` with priority 0 (a task that
   is verified or published gets the top slot priority of a gate, as described below);
 - the re-gate of a restacked task, queued with priority 1 by the keeper's pass (including the sync step it runs under
-  `mill run`) when a restack needs its gate run again; publish runs its gate in-process;
+  `mill run`) when a restack needs its gate run again;
+- the gate at a task's head before it is published, or after a move (label `<task> <phase> gate`, e.g.
+  `g1/a publish gate`), queued with priority 1 under `mill run`, also for a held task the run retries
+  once its flaky fix landed. When a gate command of the same tree and
+  commands is already queued or running, such as the re-gate above, it waits for that one and queues none.
+  If the wait is interrupted the command stays in the queue. Gates that the scheduler needs on its own loop
+  (moving a retried task before it starts, publishing once the origin is reachable again) and those of
+  commands with no gate executor (`mill sync`, `mill review approve`, `mill keep`) run in-process;
 - a combined-check probe, queued with priority 1: the probe is the gate of one merge of the ready branches,
   and the merge is kept alive by the ref `refs/mill/combined/<n>` for the check `<n>` while the probe runs.
+
+A re-gate, publish gate or probe that fails re-runs its failing commands once, and the command is `done`
+when they all pass then. When the two runs fail on different tests, a third run decides which are flaky
+(see [Test reports](#test-reports)); the command still ends `failed`. The result file's `triage` object holds what the re-runs
+found, and the gate before a publish acts on it, also when it waited for a re-gate queued by the keeper:
+a flaky gate holds the task, as the same gate run in-process does.
 
 The scheduler's executor, which `mill run` runs, runs the queued gate commands. A stand-alone
 `mill task run` starts its own gate executor around its attempt and waits for its task's result there;
@@ -1240,8 +1253,8 @@ it does not start a scheduler.
 
 The gate slots (`max_parallel_gates`) are shared by all gates on the machine. A queued gate holds a
 priority, and a freed slot goes to the waiter with the highest priority, then to the one that waited
-first. A gate command of priority 1 (a re-gate or a combined probe) takes a freed slot before a gate
-of a task that is not verified yet. A gate of a task that is verified or published has the same top slot
+first. A gate command of priority 1 (a re-gate, a publish gate or a combined probe) takes a freed slot before a gate
+of a task that is not verified yet, and starts also while `max_in_flight` is reached: work in flight may wait for it. A gate of a task that is verified or published has the same top slot
 priority, so a freed slot goes to such a gate before a new task's first gate. A slot that a running gate
 holds is not taken away.
 

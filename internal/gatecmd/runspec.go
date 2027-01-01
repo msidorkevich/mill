@@ -19,7 +19,7 @@ type Hooks struct {
 	// LogID names the default log directory and the throwaway worktree of a gate whose input
 	// has no log_dir or dir; 0 means the input must set log_dir.
 	LogID int64
-	// Rerun re-runs the failing commands once, as a queued gate does. It is ignored when Triage
+	// Rerun re-runs the failing commands once. It is ignored when Triage
 	// is set, which re-runs them itself.
 	Rerun bool
 	// Triage triages a failed gate that ran commands (see gate.Request.Triage); the outcome's
@@ -119,7 +119,7 @@ func RunSpec(ctx context.Context, d Deps, in Input, h Hooks) (SpecOutcome, error
 		}
 		if !g.Passed && r.Rerun.Passed {
 			g.Passed = true
-			g.Reason = "the failing commands passed on a re-run: " + joinCmds(r.Rerun.Commands)
+			g.Reason = passedOnRerun(r.Rerun.Commands)
 		}
 	}
 	// Only a pass outright is reused: a flaky pass or one with skipped commands is not.
