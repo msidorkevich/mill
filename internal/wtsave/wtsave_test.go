@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -18,6 +19,7 @@ func TestMain(m *testing.M) {
 	if err := testenv.DisableGitMaintenance(); err != nil {
 		panic(err)
 	}
+	storetest.UseTemplate()
 	os.Exit(m.Run())
 }
 
