@@ -63,7 +63,7 @@ profile.
 | Key | Default | Accepted values | What it does | When to change it |
 | --- | --- | --- | --- | --- |
 | `narrow_check` | `""` | free-form shell command | Command agents run to check only what they changed. Empty means none. | To give agents a fast check, e.g. `go test ./internal/...`. |
-| `verify_hint` | `""` | free-form text | Tells the verifier how to verify the project's changes. Empty means none. | When verification needs project knowledge, e.g. which tests to run. |
+| `verify_hint` | `""` | free-form text | Tells the implementer how to verify the project's changes; the implementer, fixer and resolver prompts show it in their "Run these before you finish" section. Empty means none. | When verification needs project knowledge, e.g. which tests to run. |
 | `doctor_cmds` | `[]` | list of free-form shell commands | Commands `mill doctor` runs to check the toolchain. Each runs with `sh -c` in its own process group, bounded by 3 minutes; a timeout or a cancel kills the whole group, so a background child (`tool &`) does not keep running. | To make `mill doctor` check tools the gate needs, e.g. `go version`. |
 | `broad_checks[].pattern` | none (no rules) | regexp (Go RE2), not empty | Matches gate or check commands that check the whole project. A rule matches when `pattern` matches and `except` does not. | When your whole-project command is not recognised. |
 | `broad_checks[].except` | `""` | regexp (Go RE2) | Commands that `pattern` matches but that are not whole-project checks, e.g. `-run`. | To exclude narrowed forms of a broad command. |

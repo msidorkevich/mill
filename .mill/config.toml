@@ -26,7 +26,7 @@ ci_fix = true        # a CI failure on a published task's head starts the fixer
 
 # Toolchain profile: go (built-in; edit or delete these keys)
 narrow_check = "go test -run 'TestName' ./pkg/"
-verify_hint = "Run `go build ./... && go vet ./...`, plus `go test` of the changed packages (with -run when the change is narrow enough)."
+verify_hint = "Run `go build ./... && go vet ./...`, plus `go test` of the changed packages (with -run when the change is narrow enough). Run `go test` without `-count=1`, so unchanged packages come from the test cache; use `-count` only to check whether a test is flaky."
 broad_checks = [{ pattern = '(?:^|\s)go\s+test(?:\s|$)', except = '(?:^|\s)go\s+test\s(?:[^;&|]*\s)?(?:-run(?:=|\s|$)|--run)' }]
 covering_checks = [{ pattern = 'go\s+test\s+\./\.\.\.' }, { pattern = '^\s*make\s+check(?:\s|$)' }]
 rerun = { match = '''^[ \t]*go[ \t]+test(?:[ \t]+(?P<args>[^;&|<>`$()'"\\\n]*))?$''', except = '(?:^|\s)--?(?:run(?:=|\s|$)|args(?:\s|$))', cmd = "go test -run {tests} {args}" }
