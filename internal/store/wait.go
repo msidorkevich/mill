@@ -45,7 +45,8 @@ const (
 	// WaitBlock: what clears the task's block: For is one of the Clear* kinds and Ref its
 	// reference (see BlockClear).
 	WaitBlock = "block"
-	// WaitPass: mill's next pass.
+	// WaitPass: mill's next pass. Detail WaitDetailRestacked says the gate of the approved task's
+	// restacked branch has to pass first.
 	WaitPass = "pass"
 	// WaitOperator: the operator; Detail is the reason. For WaitForRemote is the configuration
 	// of a git remote.
@@ -96,7 +97,7 @@ const (
 const (
 	// WaitDetailBattery: battery mode sets the limit of a WaitSlotInFlight.
 	WaitDetailBattery = "battery"
-	// WaitDetailRestacked: see WaitCommand.
+	// WaitDetailRestacked: see WaitCommand and WaitPass.
 	WaitDetailRestacked = "restacked"
 	// WaitDetailNoNetChange: see WaitForLand.
 	WaitDetailNoNetChange = "no net change"
@@ -156,7 +157,7 @@ func (w Wait) Text() string {
 	case WaitCommand:
 		switch {
 		case w.For == CommandGate && w.Detail == WaitDetailRestacked:
-			return "publishes after its restacked branch is re-checked"
+			return waitingForGate
 		case w.For == CommandGate:
 			return fmt.Sprintf("its head %s is re-gated; it is re-published when the gate ends", strx.Short(w.Head))
 		case w.Head == "":
@@ -197,7 +198,10 @@ func (w Wait) Text() string {
 	case WaitBlock:
 		return w.blockText()
 	case WaitPass:
-		return "publishes when a keeper pass or `mill sync` next reaches it"
+		if w.Detail == WaitDetailRestacked {
+			return waitingForGate
+		}
+		return waitingForPass
 	case WaitOperator:
 		if w.For == WaitForRemote {
 			return "publishes when a remote is configured; run `mill sync` then"
