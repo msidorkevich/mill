@@ -30,7 +30,8 @@ const (
 // is queued or running in a repository. ClaimedAt, StartedAt and EndedAt are zero until the
 // command is claimed, starts and ends; one claimed but not started has ClaimedAt set and
 // StartedAt zero. Waiting says what a claimed command waits on before it starts, "" when
-// nothing. ResultRef is the path under .mill/runs of what it produced, "" when none.
+// nothing. Step says what a running command is doing and StepSince since when (see
+// SetCommandStep), "" and zero when none. ResultRef is the path under .mill/runs of what it produced, "" when none.
 type Command struct {
 	ID        int64
 	Kind      string
@@ -48,6 +49,8 @@ type Command struct {
 	Outcome   string
 	Waiting   string
 	ResultRef string
+	Step      string
+	StepSince time.Time
 }
 
 // QueueSpec says what QueueCommand queues. TaskID is "" for a repository command, which
@@ -61,7 +64,7 @@ type QueueSpec struct {
 	Reason   string
 }
 
-const keeperWorkCols = `id, kind, task_id, key, input, priority, reason, status, holder, queued_at, claimed_at, started_at, ended_at, outcome, waiting, result_ref`
+const keeperWorkCols = `id, kind, task_id, key, input, priority, reason, status, holder, queued_at, claimed_at, started_at, ended_at, outcome, waiting, result_ref, step, step_since`
 
 // commandCond returns an SQL condition that keeps the commands of the store's repository: a
 // task command whose task (column prefix+"task_id") is of the repository, or a repository
@@ -252,7 +255,7 @@ func (s *Store) endCommand(ctx context.Context, verb string, id int64, state, ou
 	if cur != CommandRunning {
 		return fmt.Errorf("%s command %d (%s on %s): it is %s, not running; only a running command can be ended", verb, id, kind, taskID, cur)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE commands SET status = ?, outcome = ?, result_ref = ?, ended_at = ? WHERE id = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE commands SET status = ?, outcome = ?, result_ref = ?, ended_at = ?, step = '', step_since = NULL WHERE id = ?`,
 		state, outcome, resultRef, at.UTC().Format(timeLayout), id); err != nil {
 		return fmt.Errorf("%s command %d: %w; check that the mill database is writable and retry", verb, id, err)
 	}
@@ -271,7 +274,7 @@ func (s *Store) endCommand(ctx context.Context, verb string, id int64, state, ou
 }
 
 // RequeueCommand gives the running keeper work id back to the queue unstarted: it is queued
-// again with no owner, claim or start time and no waiting note, and the claim its owner holds on its task is released, so
+// again with no owner, claim or start time, no waiting note and no step, and the claim its owner holds on its task is released, so
 // the next claim takes it up. An unknown item, one of another repository or one not running is
 // an error.
 func (s *Store) RequeueCommand(ctx context.Context, id int64) error {
@@ -292,7 +295,7 @@ func (s *Store) RequeueCommand(ctx context.Context, id int64) error {
 	if cur != CommandRunning {
 		return fmt.Errorf("requeue keeper work %d (%s on %s): it is %s, not running; only a running item can be requeued", id, kind, taskID, cur)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE commands SET status = ?, holder = '', claimed_at = NULL, started_at = NULL, waiting = '' WHERE id = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE commands SET status = ?, holder = '', claimed_at = NULL, started_at = NULL, waiting = '', step = '', step_since = NULL WHERE id = ?`,
 		CommandQueued, id); err != nil {
 		return fmt.Errorf("requeue keeper work %d: %w; check that the mill database is writable and retry", id, err)
 	}
@@ -321,9 +324,9 @@ func (s *Store) SetCommandWaiting(ctx context.Context, id int64, owner, note str
 	return s.updateOwnedCommand(ctx, "set the waiting note of", id, owner, `waiting = ?`, note)
 }
 
-// updateOwnedCommand sets set (with its argument arg) on the keeper work id when it is
+// updateOwnedCommand sets set (with its arguments args) on the keeper work id when it is
 // running for owner; verb names the action in errors.
-func (s *Store) updateOwnedCommand(ctx context.Context, verb string, id int64, owner, set string, arg any) error {
+func (s *Store) updateOwnedCommand(ctx context.Context, verb string, id int64, owner, set string, args ...any) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("%s keeper work %d: %w; check that the mill database is writable and retry", verb, id, err)
@@ -341,8 +344,8 @@ func (s *Store) updateOwnedCommand(ctx context.Context, verb string, id int64, o
 	if cur != CommandRunning || curOwner != owner {
 		return fmt.Errorf("%s keeper work %d (%s on %s): it is %s for owner %q, not running for %q; claim the item before acting on it", verb, id, kind, taskID, cur, curOwner, owner)
 	}
-	// set is a constant of the callers above; only arg is a value.
-	if _, err := tx.ExecContext(ctx, `UPDATE commands SET `+set+` WHERE id = ?`, arg, id); err != nil {
+	// set is a constant of the callers above; only args are values.
+	if _, err := tx.ExecContext(ctx, `UPDATE commands SET `+set+` WHERE id = ?`, append(args, id)...); err != nil {
 		return fmt.Errorf("%s keeper work %d: %w; check that the mill database is writable and retry", verb, id, err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -355,9 +358,10 @@ func (s *Store) updateOwnedCommand(ctx context.Context, verb string, id int64, o
 func scanCommand(rows *sql.Rows) (Command, error) {
 	var w Command
 	var queuedAt, input string
-	var claimedAt, startedAt, endedAt sql.NullString
+	var claimedAt, startedAt, endedAt, stepSince sql.NullString
 	if err := rows.Scan(&w.ID, &w.Kind, &w.TaskID, &w.Key, &input, &w.Priority, &w.Reason, &w.State, &w.Holder, &queuedAt,
-		&claimedAt, &startedAt, &endedAt, &w.Outcome, &w.Waiting, &w.ResultRef); err != nil {
+		&claimedAt, &startedAt, &endedAt, &w.Outcome, &w.Waiting, &w.ResultRef,
+		&w.Step, &stepSince); err != nil {
 		return Command{}, err
 	}
 	w.Input = json.RawMessage(input)
@@ -377,6 +381,11 @@ func scanCommand(rows *sql.Rows) (Command, error) {
 	}
 	if endedAt.Valid && endedAt.String != "" {
 		if w.EndedAt, err = rowTime("commands", w.ID, "ended_at", endedAt.String); err != nil {
+			return Command{}, err
+		}
+	}
+	if stepSince.Valid && stepSince.String != "" {
+		if w.StepSince, err = rowTime("commands", w.ID, "step_since", stepSince.String); err != nil {
 			return Command{}, err
 		}
 	}
