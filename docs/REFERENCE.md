@@ -1869,7 +1869,32 @@ them:
 
 - `wait_reason` (string, omitted when empty) on a task object of `mill/task@1`, `mill/task-list@1`
   (`tasks[]`), `mill/goal@1` (`tasks[]`), `mill/review-list@1` (`tasks[]`) and `mill/review@1`: the
-  [wait reason](#block-wait-and-move-reasons) of a ready pending task.
+  [wait reason](#block-wait-and-move-reasons) of a ready pending task, or what a green published task
+  waits for. When `wait` is present, `wait_reason` is its text.
+- `wait` (object, omitted when none is recorded) on the same task objects, next to `wait_reason`: what the
+  task waits on, as data, `{"kind", "ref", "tasks", "head", "base", "for", "detail", "limit"}`. Every
+  field but `kind` is omitted when empty; any status change clears the object. `detail` and `limit` only
+  explain the wait, the other fields identify it. The kinds are:
+  - `command`: a mill command; `for` is its kind (such as `gate`), `head` the commit it is for, `ref` the
+    command id when known.
+  - `ci-run`: the CI run of the commit `head`.
+  - `pr-merge`: the merge of the pull request of `tasks[0]`.
+  - `slot`: a free slot of the class `ref` (`agents`, `gates` or `in-flight`), `limit` of them in all.
+    `detail` is `battery` when battery mode sets the limit, `for` is `resolve` when the slot is for the
+    agent that resolves a conflict with the base.
+  - `budget`: the budget of the task or goal `ref`.
+  - `combined`: a combined check of the task at `head` with `tasks` on the base tip `base`; `detail` is the
+    path they share.
+  - `base-red`: a green base branch `ref`, which is red at `head`; `detail` lists the failing tests.
+  - `parent`: the dependencies `tasks`, which are to `for`: `land`, `publish`, `publish-changes`, `restack`
+    or `redo` (`for` is omitted when a publish or a landing ends the wait). A `restack` with `base` moves
+    the task onto that branch, and one with `ref` restacks that parent onto the base branch.
+  - `task`: the running task `tasks[0]`, which shares the glob `detail`, or its CI fix when `for` is
+    `ci-fix`.
+  - `hold`: the run is held until the `host` works or the API and origin are `reachable` (`ref`).
+  - `block`: what clears the task's block: `for` is the kind and `ref` the reference, as in `block_clear`.
+  - `pass`: mill's next pass.
+  - `operator`: you; `detail` is the reason, and `for` is `remote` when a git remote must be configured.
 - `block_clear` (object, omitted when none is recorded) on the task object of `mill/task@1` and
   `mill/review@1`: what clears the task's block, `{"kind", "ref", "free"}`. `kind` is one of
   `task-lands` (`ref` is the task id), `goal-lands` (`ref` is the goal id), `reachable`, `base-moved`
@@ -2329,6 +2354,15 @@ Two kinds record a flaky gate (a command that failed and then passed). Both have
 The kind `marked-ready` (scope `task`) records that the keeper's `ready` event succeeded for a head:
 `data.head` is the published commit. A head with this event is not sent `ready` again (see
 [CI status](#ci-status)), and Needs you reads its PR as not a draft (the draft rule there).
+
+The kind `task-approval-waiting` (scope `task`) records why an approved task is not published yet:
+`attempt` (the approved attempt), `reason` (one of the [queue waits](#queue-waits-waiting)), `waits_for`
+(the tasks the reason names, omitted when none) and `wait` (the same wait as data, omitted when it was
+not recorded; see `wait` under [the versioned JSON documents](#versioned-json-documents)).
+
+The kind `dead-wait` (scope `task`) is declared for a recorded wait that nothing will end: `wait` (the wait
+as data), `key` (the kind and references that identify it), `text` (the sentence shown for it) and `why`
+(why nothing will end it).
 
 The kind `leftover_killed` (scope `task`) records the leftover processes that mill killed after an
 attempt or a gate command, one event for each run that killed any. For an attempt, the event has `n`,
