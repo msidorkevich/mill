@@ -90,8 +90,8 @@ func (p *Pipeline) Resolve(ctx context.Context, taskID string, in prompt.Resolve
 }
 
 // Verify runs the verifier on the task branch's current head against its starting point,
-// as the task's next attempt. It records a task-verdict event and leaves the task status
-// alone. A non-empty stop means the run had to stop (budget, rate limit, interruption,
+// as the task's next attempt. It records a task-verdict event, records the non-blocking
+// findings as follow-ups, and leaves the task status alone. A non-empty stop means the run had to stop (budget, rate limit, interruption,
 // timeout) and verdict is empty.
 func (p *Pipeline) Verify(ctx context.Context, taskID string) (_ prompt.VerifierOutput, stop string, err error) {
 	t, err := p.Store.GetTask(ctx, taskID)
@@ -202,6 +202,9 @@ func (p *Pipeline) Verify(ctx context.Context, taskID string) (_ prompt.Verifier
 		return prompt.VerifierOutput{}, "", fmt.Errorf("the verifier's answer for %s was unusable: %w; run the verification again", t.ID, perr)
 	}
 	if _, err := p.Store.AppendEvent(ctx, "task-verdict", "", t.ID, map[string]any{"attempt": n, "head": head, "verdict": verdict}); err != nil {
+		return verdict, "", err
+	}
+	if _, _, err := p.recordNonBlocking(ctx, t.ID, n, verdict.Findings); err != nil {
 		return verdict, "", err
 	}
 	p.logf("%s a%d verdict   %s: %s", t.ID, n, verdict.Verdict, strx.OneLineMax(verdict.Summary, 160))

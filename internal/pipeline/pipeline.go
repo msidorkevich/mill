@@ -1319,15 +1319,23 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 	if _, err := p.Store.AppendEvent(ctx, "task-verdict", "", t.ID, map[string]any{"attempt": n, "head": v.br.HeadSHA, "verdict": verdict}); err != nil {
 		return out, nil, true, "", err
 	}
+	blocking, followUps, err := p.recordNonBlocking(ctx, t.ID, n, verdict.Findings)
+	if err != nil {
+		return out, nil, true, "", err
+	}
 	if verdict.Verdict == "pass" {
-		p.logf("%s a%d verdict   pass: %s", t.ID, n, strx.OneLineMax(verdict.Summary, 160))
+		note := ""
+		if followUps > 0 {
+			note = fmt.Sprintf(" with %d follow-up(s)", followUps)
+		}
+		p.logf("%s a%d verdict   pass%s: %s", t.ID, n, note, strx.OneLineMax(verdict.Summary, 160))
 		if err := p.recordSkippedTests(ctx, t.ID, n, v.br.Worktree, v.startSHA, v.br.HeadSHA, v.gate); err != nil {
 			return out, nil, true, "", err
 		}
 		out, err = p.verified(ctx, t, v, out)
 		return out, nil, true, "", err
 	}
-	findings, outScope, owners, err := p.splitOutOfScope(ctx, t, verdict.Findings, v.outside, requests)
+	findings, outScope, owners, err := p.splitOutOfScope(ctx, t, blocking, v.outside, requests)
 	if err != nil {
 		return out, nil, true, "", err
 	}
@@ -1359,11 +1367,34 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 		out, err = p.verified(ctx, t, v, out)
 		return out, nil, true, "", err
 	}
-	p.logf("%s a%d verdict   fail: %d finding(s)", t.ID, n, len(findings))
+	note := ""
+	if followUps > 0 {
+		note = fmt.Sprintf(", %d follow-up(s)", followUps)
+	}
+	p.logf("%s a%d verdict   fail: %d finding(s)%s", t.ID, n, len(findings), note)
 	if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
 		return out, nil, true, "", err
 	}
 	return out, findings, false, "", nil
+}
+
+// recordNonBlocking records the non-blocking findings of a verdict on attempt n as follow-ups
+// of the task. It returns the blocking findings and the number of follow-ups.
+func (p *Pipeline) recordNonBlocking(ctx context.Context, taskID string, n int, findings []prompt.Finding) (blocking []prompt.Finding, followUps int, err error) {
+	var rest []prompt.Finding
+	for _, f := range findings {
+		if f.NonBlocking {
+			rest = append(rest, f)
+		} else {
+			blocking = append(blocking, f)
+		}
+	}
+	if len(rest) > 0 {
+		if err := p.Store.RecordFollowUps(ctx, taskID, n, rest); err != nil {
+			return nil, 0, fmt.Errorf("keep the non-blocking findings of attempt %d: %w; check the mill database and run again", n, err)
+		}
+	}
+	return blocking, len(rest), nil
 }
 
 // verified runs the merge check on the task, running in the merge-check phase, and marks it
