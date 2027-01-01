@@ -24,10 +24,13 @@ const TaskID = "fix-flaky-test"
 // titleRunes caps the length of a flaky command in a title.
 const titleRunes = 80
 
-// Seen is a flake: what was flaky, and where.
+// Seen is a flake: what was flaky, and where. Without a TaskID it is a failure seen on the
+// base branch itself, whose CI failed twice on the same tests.
 type Seen struct {
-	TaskID string // the task whose gate was flaky
-	Where  string // where in the task: "attempt 2", "the sync gate"
+	TaskID string // the task whose gate was flaky; "" for the base branch
+	// Where is where in the task ("attempt 2", "the sync gate"), or, on the base branch, what
+	// tells where its CI failed.
+	Where string
 	// EventSeq is the gate-flaky event that records the flake; the events before it are the
 	// earlier flakes.
 	EventSeq int64
@@ -62,6 +65,8 @@ func (p Proposal) AllLanded() bool { return len(p.Landed) > 0 && len(p.Goals) ==
 // (Proposal.Landed). A command whose tests are not known is fixed as a whole.
 // The new goal is approved when AutoApprove allows it (Proposal.Approved).
 // Call it after the gate-flaky event is recorded.
+// For a failure on the base branch (no seen.TaskID) no task was moved onto a fix before, and
+// the events of the new goal have an empty for_task.
 func Propose(ctx context.Context, s *store.Store, cfg config.Config, seen Seen) (Proposal, error) {
 	names := allNames(seen.Runs)
 	if len(names) == 0 {
@@ -129,14 +134,17 @@ func Propose(ctx context.Context, s *store.Store, cfg config.Config, seen Seen) 
 }
 
 // takeLanded records in p those of names whose fix has landed and that seen.Head lacks, and
-// returns the others. A landed goal the task was told to move onto once does not count again.
+// returns the others. A landed goal the task was told to move onto once does not count again;
+// the base branch (no seen.TaskID) was never told to.
 func (p *Proposal) takeLanded(ctx context.Context, s *store.Store, seen Seen, names []store.FlakyName) (rest []store.FlakyName, err error) {
 	if seen.Head == "" {
 		return names, nil
 	}
-	evs, err := s.TaskEvents(ctx, seen.TaskID)
-	if err != nil {
-		return nil, fmt.Errorf("read the events of %s to find the fixes it was moved onto: %w", seen.TaskID, err)
+	var evs []store.Event
+	if seen.TaskID != "" {
+		if evs, err = s.TaskEvents(ctx, seen.TaskID); err != nil {
+			return nil, fmt.Errorf("read the events of %s to find the fixes it was moved onto: %w", seen.TaskID, err)
+		}
 	}
 	var moved []string
 	for _, e := range evs {
@@ -234,6 +242,14 @@ func topTest(name string) string {
 	return name
 }
 
+// seenIn names where a flake was seen in an error text: the task, or the base branch.
+func seenIn(taskID string) string {
+	if taskID == "" {
+		return "the base branch"
+	}
+	return taskID
+}
+
 // label names n in a title or a line of text.
 func label(n store.FlakyName) string {
 	if n.Kind == store.FlakyTest {
@@ -329,7 +345,11 @@ func failedCases(r gate.FlakyRun, covered []store.FlakyName) []gate.TestCase {
 // commands that run its tests on an overloaded machine.
 func specText(seen Seen, names []store.FlakyName, earlier map[store.FlakyName]int, runs []gate.FlakyRun, stress []string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "A gate failed and passed when it was run again on the same code. Seen in task %s, %s.\n\nFix:\n", seen.TaskID, seen.Where)
+	if seen.TaskID == "" {
+		fmt.Fprintf(&b, "The CI of the base branch failed twice on the same tests, %s.\n\nFix:\n", seen.Where)
+	} else {
+		fmt.Fprintf(&b, "A gate failed and passed when it was run again on the same code. Seen in task %s, %s.\n\nFix:\n", seen.TaskID, seen.Where)
+	}
 	for _, n := range names {
 		name := "the test " + n.Name
 		if n.Kind == store.FlakyCommand {

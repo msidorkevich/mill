@@ -239,8 +239,8 @@ func appendUnique(list []string, v string) []string {
 	return append(list, v)
 }
 
-// draftedWhere records that goalID was drafted for task forTask, with where the failures of
-// the tests it fixes are, so that later failures can be folded into it.
+// draftedWhere records that goalID was drafted for task forTask ("" for the base branch), with
+// where the failures of the tests it fixes are, so that later failures can be folded into it.
 func draftedWhere(ctx context.Context, s *store.Store, goalID, forTask string, fails []failure) error {
 	g, err := s.GetGoal(ctx, goalID)
 	if err != nil {
@@ -253,7 +253,7 @@ func draftedWhere(ctx context.Context, s *store.Store, goalID, forTask string, f
 		d.CallPaths = addNonEmpty(d.CallPaths, f.callPath)
 	}
 	if _, err := s.AppendEvent(ctx, "flaky-fix-drafted", goalID, "", d); err != nil {
-		return fmt.Errorf("record that goal %s was drafted to fix the flaky tests of %s: %w", goalID, forTask, err)
+		return fmt.Errorf("record that goal %s was drafted to fix the flaky tests of %s: %w", goalID, seenIn(forTask), err)
 	}
 	return nil
 }

@@ -36,12 +36,13 @@ func drafted(ctx context.Context, s *store.Store, goalID, forTask string) error 
 	}
 	if _, err := s.AppendEvent(ctx, "flaky-fix-drafted", goalID, "",
 		store.FlakyFixDraftedData{PlanSHA256: PlanSHA256(g.Plan), ForTask: forTask}); err != nil {
-		return fmt.Errorf("record that goal %s was drafted to fix the flaky tests of %s: %w", goalID, forTask, err)
+		return fmt.Errorf("record that goal %s was drafted to fix the flaky tests of %s: %w", goalID, seenIn(forTask), err)
 	}
 	return nil
 }
 
-// AutoApprove approves the flaky-fix draft goalID, drafted for forTask, when
+// AutoApprove approves the flaky-fix draft goalID, drafted for forTask ("" for the base
+// branch), when
 // cfg.AutoApproveFlakyFix is set, the goal is a draft that fixes flaky tests, its plan is the
 // one mill drafted (flaky-fix-drafted), every task is size S and the plan's estimated maximum
 // cost is within what one S task can cost. Otherwise it leaves the draft and why says what
