@@ -745,6 +745,10 @@ type runState struct {
 	// baseCheck are tasks --retry-blocked put back to pending whose last block came from the
 	// gate failing on their starting point: Options.BaseCheck is called once before they start.
 	baseCheck map[string]bool
+	// ancestorHolds name, for a pending task whose step before its start failed while an
+	// ancestor was being redone, that ancestor (see holdForAncestor): the task does not start,
+	// nor is the step run again, until the ancestor is done.
+	ancestorHolds map[string]string
 	// upToDate are pending tasks Options.BringUpToDate has moved and that have not started
 	// since, say because they are busy: they are not moved again.
 	upToDate map[string]bool
@@ -1025,7 +1029,7 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions) (RunResult, error) {
 	bg := context.WithoutCancel(ctx)
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.Command{}, keeperNotes: map[int64]string{}, gateSlots: map[int64]func() error{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, reopened: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
-		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
+		baseCheck: map[string]bool{}, ancestorHolds: map[string]string{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]string{}, doneBefore: map[string]bool{}, slots: slots,
 		limits: map[string]*limitHit{}, auth: map[string]bool{}}
 	if st.claimer.Owner == "" {
@@ -1684,6 +1688,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	for _, t := range ordered {
 		if t.Status != store.TaskPending {
 			delete(st.upToDate, t.ID)
+			delete(st.ancestorHolds, t.ID)
 			delete(st.waits, t.ID) // the status change cleared it
 		}
 		// A verified task marked to be followed starts as a pending one does, through FollowTask.
@@ -1695,6 +1700,19 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		if _, ok := st.running[t.ID]; ok || st.stuck[t.ID] {
 			continue
 		}
+		dep, err := s.heldForAncestor(bg, st, t.ID, status)
+		if err != nil {
+			return waiting, err
+		}
+		if dep != "" {
+			// The ancestor's new head moves the task's base too.
+			delete(st.upToDate, t.ID)
+			if err := s.setWaitReason(bg, st, t, parentRedoReason(dep)); err != nil {
+				return waiting, err
+			}
+			continue
+		}
+		delete(st.ancestorHolds, t.ID)
 		ready := !follow || st.followReady(sch.Deps[t.ID])
 		for _, d := range sch.Deps[t.ID] {
 			ds, ok := status[d]
@@ -1818,14 +1836,37 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			delete(st.stackedOn, t.ID)
 			continue
 		}
+		from, wasDeferred := st.deferred[t.ID]
+		wasBaseCheck := st.baseCheck[t.ID]
+		// heldNow reports whether the step just run put the task on hold for an ancestor. It
+		// restores the marks deleted before the step, so the step runs again after the hold.
+		heldNow := func() bool {
+			if st.ancestorHolds[t.ID] == "" {
+				return false
+			}
+			if wasDeferred {
+				st.deferred[t.ID] = from
+			}
+			if wasBaseCheck {
+				st.baseCheck[t.ID] = true
+			}
+			// This poll's view of the ancestor may be stale and have skipped it as done: report
+			// waiting so the goal is not ended on that view and the next poll starts the ancestor.
+			waiting = true
+			return true
+		}
 		// A followed task is moved by FollowTask itself: none of the pending moves applies.
-		if from, ok := st.deferred[t.ID]; ok && !follow {
+		if wasDeferred && !follow {
 			// Retried while a dependency was not finished: re-prepare it now that every
 			// dependency is verified again, once, right before it starts.
 			delete(st.deferred, t.ID)
 			if err := s.reprepare(bg, st, t.ID, from); err != nil {
 				st.slots.untake()
 				return waiting, err
+			}
+			if heldNow() {
+				st.slots.untake()
+				continue
 			}
 			now, err := s.Store.GetTask(bg, t.ID)
 			if err != nil {
@@ -1844,6 +1885,10 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			if err := s.reprepare(bg, st, t.ID, ""); err != nil {
 				st.slots.untake()
 				return waiting, err
+			}
+			if heldNow() {
+				st.slots.untake()
+				continue
 			}
 			now, err := s.Store.GetTask(bg, t.ID)
 			if err != nil {
@@ -1867,8 +1912,10 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			}
 			if !started {
 				st.slots.untake()
-				delete(st.rebase, t.ID)
-				delete(st.stackedOn, t.ID)
+				if !heldNow() {
+					delete(st.rebase, t.ID)
+					delete(st.stackedOn, t.ID)
+				}
 				continue
 			}
 		}
@@ -1912,8 +1959,10 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 				if rerr := s.Store.ReleaseClaims(bg, st.claimer, []string{t.ID}); rerr != nil || err != nil {
 					return waiting, errors.Join(err, rerr)
 				}
-				delete(st.rebase, t.ID)
-				delete(st.stackedOn, t.ID)
+				if !heldNow() {
+					delete(st.rebase, t.ID)
+					delete(st.stackedOn, t.ID)
+				}
 				continue
 			}
 			st.upToDate[t.ID] = true
@@ -2795,13 +2844,17 @@ func (s *Scheduler) hasDepHead(bg context.Context, o Options, id, dep string) (b
 // status back. When re-preparing fails, or staleness cannot be decided, the task is blocked
 // again with a reason saying what failed, so it never starts on a stale starting point. A task
 // Reprepare left no longer pending (restored, or blocked with its own reason) is not started.
-// A returned error means mill itself failed.
+// While an ancestor of the task is being redone it is held instead of blocked (see
+// holdForAncestor). A returned error means mill itself failed.
 func (s *Scheduler) reprepare(bg context.Context, st *runState, id, restackFrom string) error {
 	if st.o.Reprepare == nil {
 		return nil
 	}
 	block := func(what string, cause error) error {
 		reason := fmt.Sprintf("%s: %v", what, cause)
+		if held, err := s.holdForAncestor(bg, st, id, reason); err != nil || held {
+			return err
+		}
 		if err := s.Store.SetTaskStatus(bg, id, store.TaskBlocked, store.PhasePrepare, reason); err != nil {
 			return err
 		}
@@ -2896,7 +2949,7 @@ func (s *Scheduler) checkBase(bg context.Context, st *runState, id string) (bool
 		return false, err
 	}
 	reason, cerr := st.o.BaseCheck(bg, t)
-	return s.retryChecked(bg, id, reason, "checking the base before the retry failed", cerr)
+	return s.retryChecked(bg, st, id, reason, "checking the base before the retry failed", cerr)
 }
 
 // flakyRetry reports whether task id, pending, is to be brought up to date before it starts
@@ -2916,23 +2969,100 @@ func (s *Scheduler) bringUpToDate(bg context.Context, st *runState, id string) (
 		return false, err
 	}
 	reason, cerr := st.o.BringUpToDate(bg, t)
-	return s.retryChecked(bg, id, reason, "bringing the task up to date before the retry failed", cerr)
+	return s.retryChecked(bg, st, id, reason, "bringing the task up to date before the retry failed", cerr)
 }
 
 // retryChecked blocks task id in phase gate and returns false when the check before its retry
 // gave a reason, or failed with cerr (what says which check); otherwise the task may start.
-func (s *Scheduler) retryChecked(bg context.Context, id, reason, what string, cerr error) (bool, error) {
+// While an ancestor of the task is being redone it is held instead of blocked (see
+// holdForAncestor), and retryChecked returns false too.
+func (s *Scheduler) retryChecked(bg context.Context, st *runState, id, reason, what string, cerr error) (bool, error) {
 	if cerr != nil {
 		reason = fmt.Sprintf("%s: %v", what, cerr)
 	}
 	if reason == "" {
 		return true, nil
 	}
+	if held, err := s.holdForAncestor(bg, st, id, reason); err != nil || held {
+		return false, err
+	}
 	if err := s.Store.SetTaskStatus(bg, id, store.TaskBlocked, store.PhaseGate, reason); err != nil {
 		return false, err
 	}
 	s.logf("%s: %s: %s", id, store.TaskBlocked, reason)
 	return false, nil
+}
+
+// holdForAncestor puts pending task id on hold when a step before its start failed with why
+// while an ancestor of it is being redone, and reports whether it did: the task stays pending
+// with a wait reason naming the ancestor, and the step runs again once the ancestor is done.
+func (s *Scheduler) holdForAncestor(bg context.Context, st *runState, id, why string) (bool, error) {
+	dep, err := s.redoneAncestor(bg, id)
+	if err != nil || dep == "" {
+		return false, err
+	}
+	t, err := s.Store.GetTask(bg, id)
+	if err != nil {
+		return false, err
+	}
+	reason := parentRedoReason(dep)
+	if err := s.setWaitReason(bg, st, t, reason); err != nil {
+		return false, err
+	}
+	st.ancestorHolds[id] = dep
+	s.logf("%s: %s (%s)", id, reason, why)
+	return true, nil
+}
+
+// redoneAncestor returns the nearest dependency of task id, direct or through finished
+// dependencies, that is pending or running now; "" when none. One that is blocked, failed or
+// dropped does not count, nor does anything behind it.
+func (s *Scheduler) redoneAncestor(bg context.Context, id string) (string, error) {
+	seen := map[string]bool{id: true}
+	for next := []string{id}; len(next) > 0; next = next[1:] {
+		deps, err := s.Store.TaskDeps(bg, next[0])
+		if err != nil {
+			return "", fmt.Errorf("task %s: read its dependencies: %w", next[0], err)
+		}
+		for _, d := range deps {
+			if seen[d] {
+				continue
+			}
+			seen[d] = true
+			dt, err := s.Store.GetTask(bg, d)
+			if err != nil {
+				return "", fmt.Errorf("task %s: read its dependency: %w", next[0], err)
+			}
+			switch {
+			case dt.Status == store.TaskPending || dt.Status == store.TaskRunning:
+				return d, nil
+			case store.Done(dt.Status):
+				next = append(next, d)
+			}
+		}
+	}
+	return "", nil
+}
+
+// heldForAncestor returns the ancestor task id is on hold for while that is not done, "" when
+// there is no hold or it is over. An ancestor missing in status is read from the store.
+func (s *Scheduler) heldForAncestor(bg context.Context, st *runState, id string, status map[string]string) (string, error) {
+	dep := st.ancestorHolds[id]
+	if dep == "" {
+		return "", nil
+	}
+	ds, ok := status[dep]
+	if !ok {
+		dt, err := s.Store.GetTask(bg, dep)
+		if err != nil {
+			return "", fmt.Errorf("task %s: read the dependency it waits for: %w", id, err)
+		}
+		ds = dt.Status
+	}
+	if store.Done(ds) {
+		return "", nil
+	}
+	return dep, nil
 }
 
 // stale reports whether task t's branch no longer contains its starting point: a dependency's
@@ -3225,6 +3355,13 @@ func (s *Scheduler) goalIdle(bg context.Context, st *runState, goalID string) (b
 		_, follow := st.follow[t.ID]
 		follow = follow && t.Status == store.TaskVerified
 		if !st.selected(t) || (t.Status != store.TaskPending && !follow) || st.stuck[t.ID] {
+			continue
+		}
+		dep, err := s.heldForAncestor(bg, st, t.ID, status)
+		if err != nil {
+			return false, err
+		}
+		if dep != "" {
 			continue
 		}
 		deps, err := s.Store.TaskDeps(bg, t.ID)
@@ -3557,6 +3694,7 @@ func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string, only f
 			continue
 		}
 		delete(st.stuck, id)
+		delete(st.ancestorHolds, id)
 		s.logf("%s: back to pending (%s)", id, ReasonRetry)
 		if st.o.BaseCheck != nil {
 			onBase, err := s.blockedOnBase(bg, id)
@@ -3584,6 +3722,9 @@ func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string, only f
 		}
 		if err := s.reprepare(bg, st, id, restackFrom[id]); err != nil {
 			return 0, err
+		}
+		if st.ancestorHolds[id] != "" {
+			st.deferred[id] = restackFrom[id] // re-prepared again once the ancestor is done
 		}
 	}
 	if n > 0 {
