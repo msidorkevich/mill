@@ -136,8 +136,8 @@ func TestDrainBaseConflictWithoutAgentSlotWaitsForLaterDrain(t *testing.T) {
 			t.Errorf("recorded wait = %+v, %v, returned %+v; want %+v", got[a], err, res.Waiting[0].Wait, want)
 		}
 		dmcWantQueued(t, e, 1)
-		if got, err := e.s.ApprovalWaitingReason(ctx, a); err != nil || got != res.Waiting[0].Reason {
-			t.Errorf("recorded waiting reason = %q, %v; want %q", got, err, res.Waiting[0].Reason)
+		if got, err := e.s.ApprovalWaits(ctx, []string{a}); err != nil || got[a].Text() != res.Waiting[0].Reason {
+			t.Errorf("recorded waiting reason = %q, %v; want %q", got[a].Text(), err, res.Waiting[0].Reason)
 		}
 	}
 	if got := awrWaitingEvents(t, e.s, a); len(got) != 1 {

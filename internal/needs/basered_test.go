@@ -76,7 +76,7 @@ func TestBaseRedItemKeyChangesWithTheHead(t *testing.T) {
 func TestBaseRedItemListsTasksHeldForTheRedBase(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.goal([]string{"a"}, []string{"b"}, []string{"c"}, []string{"d"}, []string{"e"})
+	f.goal([]string{"a"}, []string{"b"}, []string{"c"}, []string{"d"})
 	redWait := store.Wait{Kind: store.WaitBaseRed, Ref: "main", Head: "abc1234567", Detail: "internal/store TestA"}
 	for _, id := range []string{"g1/a", "g1/b"} {
 		if err := f.s.SetWait(f.ctx, id, redWait); err != nil {
@@ -87,9 +87,6 @@ func TestBaseRedItemListsTasksHeldForTheRedBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.s.SetWait(f.ctx, "g1/d", store.Wait{Kind: store.WaitBaseRed, Ref: "main", Head: "older0000"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.SetWaitReason(f.ctx, "g1/e", store.BaseRedWaitPrefix+"main is red"); err != nil {
 		t.Fatal(err)
 	}
 	f.recordBaseCI(redBase("abc1234567"))

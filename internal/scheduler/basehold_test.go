@@ -79,6 +79,13 @@ func waitReasonOf(t *testing.T, s *store.Store, id string) string {
 	return status(t, s, id).WaitReason
 }
 
+// heldForRedBase reports whether id waits for the base branch's CI to be green.
+func heldForRedBase(t *testing.T, s *store.Store, id string) bool {
+	t.Helper()
+	w := status(t, s, id).Wait
+	return w != nil && w.Kind == store.WaitBaseRed
+}
+
 func TestBaseHoldHoldsReachingTaskUntilGreenAndStartsOthers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -100,7 +107,7 @@ func TestBaseHoldHoldsReachingTaskUntilGreenAndStartsOthers(t *testing.T) {
 		t.Fatalf("first start = %s, want %s (a is held by the red base)", got, b)
 	}
 	testenv.EventuallyUntil(t, "b verified and a held", func() bool {
-		return status(t, s, b).Status == store.TaskVerified && strings.HasPrefix(waitReasonOf(t, s, a), store.BaseRedWaitPrefix)
+		return status(t, s, b).Status == store.TaskVerified && heldForRedBase(t, s, a)
 	}, ended)
 	want := "base branch red: master at 1111111 fails example.com/m/internal/a TestA; starts when it is green"
 	if got := waitReasonOf(t, s, a); got != want {
@@ -140,7 +147,7 @@ func TestBaseHoldRunsReachOncePerTaskPerHead(t *testing.T) {
 	ch, ended := swsRunAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond,
 		Options: Options{RepoDir: root, BaseReach: dr.reach}})
 
-	testenv.EventuallyUntil(t, "a held", func() bool { return strings.HasPrefix(waitReasonOf(t, s, a), store.BaseRedWaitPrefix) }, ended)
+	testenv.EventuallyUntil(t, "a held", func() bool { return heldForRedBase(t, s, a) }, ended)
 	cs.waitPolls(t, 5, ended)
 	if n := dr.callsOf(baseHead, "internal/a/"); n != 1 {
 		t.Errorf("reach calls for a at the first head = %d, want 1", n)
@@ -182,7 +189,7 @@ func TestBaseHoldUnknownReachHoldsEveryNonDocsTask(t *testing.T) {
 		t.Fatalf("first start = %s, want the docs task %s", got, c)
 	}
 	testenv.EventuallyUntil(t, "a and b held", func() bool {
-		return strings.HasPrefix(waitReasonOf(t, s, a), store.BaseRedWaitPrefix) && strings.HasPrefix(waitReasonOf(t, s, b), store.BaseRedWaitPrefix)
+		return heldForRedBase(t, s, a) && heldForRedBase(t, s, b)
 	}, ended)
 	if got := waitReasonOf(t, s, a); !strings.Contains(got, "example.com/m/internal/z TestZ") {
 		t.Errorf("wait reason of a = %q, want it to name the failing test", got)
@@ -222,7 +229,7 @@ func TestBaseHoldFailureWithoutPackagesHoldsEveryNonDocsTask(t *testing.T) {
 	if got := f.waitStartUntil(t, ended); got != c {
 		t.Fatalf("first start = %s, want the docs task %s", got, c)
 	}
-	testenv.EventuallyUntil(t, "a held", func() bool { return strings.HasPrefix(waitReasonOf(t, s, a), store.BaseRedWaitPrefix) }, ended)
+	testenv.EventuallyUntil(t, "a held", func() bool { return heldForRedBase(t, s, a) }, ended)
 	if got, want := waitReasonOf(t, s, a), "base branch red: master at 1111111 fails lint; starts when it is green"; got != want {
 		t.Errorf("wait reason of a = %q, want %q", got, want)
 	}
@@ -254,7 +261,7 @@ func TestBaseHoldDefaultReachRunsTheConfiguredReachCommand(t *testing.T) {
 		t.Fatalf("first start = %s, want %s: its owns reach no failing package\n%s", got, b, out)
 	}
 	testenv.EventuallyUntil(t, "b verified and a held", func() bool {
-		return status(t, s, b).Status == store.TaskVerified && strings.HasPrefix(waitReasonOf(t, s, a), store.BaseRedWaitPrefix)
+		return status(t, s, b).Status == store.TaskVerified && heldForRedBase(t, s, a)
 	}, ended)
 	if got := waitReasonOf(t, s, a); !strings.Contains(got, "example.com/m/internal/a TestA") {
 		t.Errorf("wait reason of a = %q, want it to name the failing test", got)

@@ -110,10 +110,7 @@ type Task struct {
 	// PublishBlockCause is why publishing failed, recorded with PublishBlocked (see
 	// BlockPublishCause, PublishBlockBaseMoved), '' when none; any other status change clears it.
 	PublishBlockCause string `json:"publish_block_cause,omitempty"`
-	// WaitReason is why a run does not start this ready pending task yet, or what a published
-	// one waits for: the Text of Wait when that is set, otherwise the recorded text (see
-	// SetWaitReason and SetReadyWait). It is '' when nothing is recorded; any status change
-	// clears it.
+	// WaitReason is the Text of Wait, '' when that is nil. It is output only.
 	WaitReason string `json:"wait_reason,omitempty"`
 	// Wait is what the task waits on (see SetWait), nil when nothing is recorded; any status
 	// change clears it.
@@ -200,7 +197,7 @@ func (s *Store) CreateTask(ctx context.Context, spec taskspec.Spec) error {
 // taskCols are the columns scanTask reads, in its order.
 const taskCols = `id, goal_id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason,
 	model, status, phase, reason, created_at, updated_at, approved_at, approved_attempt, repo_root, repo_remote,
-	held_by, return_status, restack_from, sent_back, publish_blocked, wait_reason, publish_block_cause, clear_kind, clear_ref, clear_free,
+	held_by, return_status, restack_from, sent_back, publish_blocked, publish_block_cause, clear_kind, clear_ref, clear_free,
 	restack_wait, wait`
 
 // scanTask reads one row of taskCols into a Task. A store scoped to a repository returns
@@ -214,7 +211,7 @@ func (s *Store) scanTask(r rowScanner) (Task, error) {
 	if err := r.Scan(&t.ID, &goal, &t.Title, &t.Kind, &t.Spec.Spec, &acc, &chk, &own, &t.Size, &t.Complexity,
 		&t.ComplexityReason, &t.Model, &t.Status, &t.Phase, &t.Reason, &created, &updated, &approvedAt,
 		&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus, &t.RestackBlockedFrom, &t.SentBack, &t.PublishBlocked,
-		&t.WaitReason, &t.PublishBlockCause, &clear.Kind, &clear.Ref, &clear.Free, &restackWait, &wait); err != nil {
+		&t.PublishBlockCause, &clear.Kind, &clear.Ref, &clear.Free, &restackWait, &wait); err != nil {
 		return Task{}, err
 	}
 	if err := s.otherRepo("task", t.ID, t.Repo); err != nil {
@@ -1174,7 +1171,7 @@ func (s *Store) PublishedSummaries(ctx context.Context) ([]TaskSummary, error) {
 // taskSummaries lists the tasks t of the store's repository that match the SQL condition cond
 // with its arguments args, oldest first.
 func (s *Store) taskSummaries(ctx context.Context, cond string, args ...any) ([]TaskSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.title, t.status, t.phase, t.wait_reason, t.wait,
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.title, t.status, t.phase, t.wait,
 		COALESCE(MAX(a.n), 0), COALESCE(SUM(a.input_tokens), 0), COALESCE(SUM(a.output_tokens), 0),
 		COALESCE(SUM(a.cache_write_tokens), 0), COALESCE(SUM(a.cache_read_tokens), 0), COALESCE(SUM(a.cost_usd), 0)
 		FROM tasks t LEFT JOIN attempts a ON a.task_id = t.id
@@ -1188,7 +1185,7 @@ func (s *Store) taskSummaries(ctx context.Context, cond string, args ...any) ([]
 	for rows.Next() {
 		var t TaskSummary
 		var wait string
-		if err := rows.Scan(&t.ID, &t.Title, &t.Status, &t.Phase, &t.WaitReason, &wait, &t.Attempts,
+		if err := rows.Scan(&t.ID, &t.Title, &t.Status, &t.Phase, &wait, &t.Attempts,
 			&t.Usage.InputTokens, &t.Usage.OutputTokens, &t.Usage.CacheWriteTokens, &t.Usage.CacheReadTokens,
 			&t.Usage.CostUSD); err != nil {
 			return nil, err
@@ -1501,7 +1498,7 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 		}
 	}
 	n := len(aids)
-	if err := s.clearWaitReasonsTx(ctx, tx); err != nil {
+	if err := s.clearWaitsTx(ctx, tx); err != nil {
 		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
 	}
 	if err := s.recoverRunningGoalsTx(ctx, tx, held, reason); err != nil {

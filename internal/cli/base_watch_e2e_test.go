@@ -172,19 +172,20 @@ func bweBaseRedItems(t *testing.T, root string) []needs.Item {
 	return out
 }
 
-// bweWaitReason returns the wait reason `mill task show --json` gives for id.
-func bweWaitReason(t *testing.T, root, id string) string {
+// bweWait returns the wait reason and the wait kind `mill task show --json` gives for id.
+func bweWait(t *testing.T, root, id string) (reason, kind string) {
 	t.Helper()
 	r := cseRun(t, root, "task", "show", id, "--json")
 	var v struct {
 		Task struct {
-			WaitReason string `json:"wait_reason"`
+			WaitReason string     `json:"wait_reason"`
+			Wait       store.Wait `json:"wait"`
 		} `json:"task"`
 	}
 	if err := json.Unmarshal([]byte(r.stdout), &v); err != nil {
 		t.Fatalf("mill task show --json printed invalid JSON: %v\n%s", err, r.stdout)
 	}
-	return v.Task.WaitReason
+	return v.Task.WaitReason, v.Task.Wait.Kind
 }
 
 // bweBaseMessages returns the on_event messages that are about the base branch.
@@ -260,12 +261,13 @@ func TestBaseWatchRedHeadHoldsTheReachedTaskUntilTheBaseIsGreen(t *testing.T) {
 		runwCleanupReceive(t, "mill run to end", runwOutput(r.stdout, r.stderr), r.done)
 	})
 	waitSched(t, r, bweTask+" to wait for the red base", func() bool {
-		return strings.HasPrefix(bweWaitReason(t, root, bweTask), store.BaseRedWaitPrefix)
+		_, kind := bweWait(t, root, bweTask)
+		return kind == store.WaitBaseRed
 	})
 	if st, _ := statusOf(t, s, bweTask); st != store.TaskPending {
 		t.Fatalf("%s = %s while the base is red, want pending", bweTask, st)
 	}
-	reason := bweWaitReason(t, root, bweTask)
+	reason, _ := bweWait(t, root, bweTask)
 	for _, want := range []string{head[:7], "internal/foo TestBar", "starts when it is green"} {
 		if !strings.Contains(reason, want) {
 			t.Errorf("wait reason %q lacks %q", reason, want)
@@ -291,7 +293,7 @@ func TestBaseWatchRedHeadHoldsTheReachedTaskUntilTheBaseIsGreen(t *testing.T) {
 		st, _ := statusOf(t, s, bweTask)
 		return st == store.TaskVerified
 	})
-	if reason := bweWaitReason(t, root, bweTask); reason != "" {
+	if reason, _ := bweWait(t, root, bweTask); reason != "" {
 		t.Errorf("wait reason after the task started = %q, want none", reason)
 	}
 }

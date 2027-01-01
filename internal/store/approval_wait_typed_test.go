@@ -132,7 +132,8 @@ func TestApprovalWaitReadsEventsWithoutWait(t *testing.T) {
 	} {
 		s := newStore(t)
 		awrQueued(t, s, "a")
-		if _, err := s.RecordApprovalWaiting(context.Background(), "a", 1, "any text", tc.waitsFor...); err != nil {
+		if _, err := s.AppendEvent(context.Background(), "task-approval-waiting", "", "a",
+			map[string]any{"attempt": 1, "reason": "any text", "waits_for": tc.waitsFor}); err != nil {
 			t.Fatal(err)
 		}
 		sawWant(t, s, "a", tc.want)
