@@ -36,6 +36,8 @@ type env struct {
 	fake *runner.Fake
 	out  *bytes.Buffer
 	root string
+	// stopGates stops the gate executor and waits until it has released every gate slot.
+	stopGates func()
 }
 
 // setup creates a repo with one commit on main, an initialized .mill/, and a pipeline
@@ -93,16 +95,17 @@ func setup(t *testing.T, checkCmd string, script runner.Script, tweak func(*conf
 	// test runs or agents can push above any limit. The load-wait tests set their own probe.
 	p.LoadProbe = sysload.NewFake(0, sysload.Memory{TotalRAM: 16 << 30, Available: 8 << 30}, 4)
 	p.LoadPoll = time.Millisecond
-	pipelineGateExecutor(t, p)
-	return &env{p: p, fake: fake, out: out, root: root}
+	stopGates := pipelineGateExecutor(t, p)
+	return &env{p: p, fake: fake, out: out, root: root, stopGates: stopGates}
 }
 
 // pipelineGateExecutor starts a gate executor on the database, config, paths and host of p, and
-// stops it at cleanup, so the gate commands a test queues run as they do under mill run.
+// stops it at cleanup, so the gate commands a test queues run as they do under mill run. The
+// returned func stops it earlier and returns once it has ended.
 //
 // The executor opens its own store on p.Paths.DB, as another mill process would: a test that
 // closes p.Store to make a read or write fail must not make the executor's polls fail too.
-func pipelineGateExecutor(t testing.TB, p *Pipeline) {
+func pipelineGateExecutor(t testing.TB, p *Pipeline) (stop func()) {
 	t.Helper()
 	s, err := store.Open(context.Background(), p.Paths.DB, store.Options{})
 	if err != nil {
@@ -123,12 +126,14 @@ func pipelineGateExecutor(t testing.TB, p *Pipeline) {
 		defer close(end)
 		done <- ex.Run(ctx)
 	}()
-	t.Cleanup(func() {
+	stop = sync.OnceFunc(func() {
 		cancel()
 		if err := testenv.Receive(t, "the gate executor to stop", done); err != nil {
 			t.Errorf("gate executor: %v", err)
 		}
 	})
+	t.Cleanup(stop)
+	return stop
 }
 
 // pipelineHost is the host of p as it is when a gate command starts, so a test that sets
