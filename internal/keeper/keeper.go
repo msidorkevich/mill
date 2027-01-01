@@ -457,7 +457,8 @@ func (k *keeper) clearStaleIndexLock(ctx context.Context, id, wt string) error {
 
 // Pass runs one reconcile pass (through syncer.Sync, with the keeper's executor), then the
 // fixer for red gates the sync reported, the approval queue, merge watching, hook retries, the
-// CI status query and the send-back of failed CI (ci_fix). Problems with one task block that
+// CI status query and the send-back of failed CI (ci_fix), and last records the waits that
+// nothing will end. Problems with one task block that
 // task and are reported in the result; an error means the pass itself could not continue.
 func Pass(ctx context.Context, o Options) (Result, error) {
 	steps := &stepper{fn: o.Step}
@@ -610,6 +611,10 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 	if res.CIReruns, err = k.ciReruns(ctx); err != nil {
+		return res, err
+	}
+	// After everything that may answer a wait: what is left dead is recorded.
+	if err := k.recordDeadWaits(ctx); err != nil {
 		return res, err
 	}
 	return res, nil
