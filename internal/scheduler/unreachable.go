@@ -3,22 +3,15 @@ package scheduler
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// Wait and status reasons of the unreachable hold.
-const (
-	// WaitReachable is the wait reason of a ready pending task while the run is held because
-	// the API or origin cannot be reached.
-	WaitReachable = "waiting for the API and origin to be reachable"
-	// ReasonReachable is the reason a task blocked as unreachable is set back to pending with
-	// once the API and origin can be reached again.
-	ReasonReachable = "API and origin reachable again"
-)
+// ReasonReachable is the reason a task blocked as unreachable is set back to pending with
+// once the API and origin can be reached again.
+const ReasonReachable = "API and origin reachable again"
 
 // unreachHold is where a run stands after a task could not reach the API or origin: no task
 // and no keeper work starts until Options.Reach reports them reachable again.
@@ -70,7 +63,7 @@ func (st *runState) heldUnreachable(id string) bool {
 
 // probeReach asks Options.Reach whether the API and origin can be reached and, when they can,
 // ends the hold: the hold is cleared in the store, each task still blocked with the reason it
-// ended with goes back to pending, the wait reasons of the hold are cleared and
+// ended with goes back to pending, the waits of the hold are cleared and
 // Options.OnReachable is called. A Reach error keeps the hold.
 func (s *Scheduler) probeReach(ctx, bg context.Context, st *runState) error {
 	if !st.probing() || ctx.Err() != nil {
@@ -99,14 +92,8 @@ func (s *Scheduler) probeReach(ctx, bg context.Context, st *runState) error {
 		}
 		s.logf("%s: back to pending (%s)", id, ReasonReachable)
 	}
-	for _, id := range slices.Sorted(maps.Keys(st.waits)) {
-		if st.waits[id] != WaitReachable {
-			continue
-		}
-		if err := s.Store.SetWaitReason(bg, id, ""); err != nil {
-			return err
-		}
-		delete(st.waits, id)
+	if _, err := s.releaseWaits(bg, st, store.WaitHold, store.WaitHoldReachable); err != nil {
+		return err
 	}
 	if st.o.OnReachable != nil {
 		if err := st.o.OnReachable(ctx); err != nil {

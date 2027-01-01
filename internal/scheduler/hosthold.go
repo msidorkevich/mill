@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"sync"
@@ -12,15 +11,9 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// Wait and status reasons of the host hold.
-const (
-	// WaitHost is the wait reason of a ready pending task while the run is held because the
-	// host workers run on does not work.
-	WaitHost = "waiting for the host to work"
-	// ReasonHostWorks is the reason a task blocked by a host failure is set back to pending
-	// with once the host works.
-	ReasonHostWorks = "host works again"
-)
+// ReasonHostWorks is the reason a task blocked by a host failure is set back to pending
+// with once the host works.
+const ReasonHostWorks = "host works again"
 
 // hostHold is where a run stands after a task ended because the host did not work and
 // Options.HostCheck failed: no task and no keeper work starts until HostCheck passes.
@@ -171,7 +164,7 @@ func (st *runState) heldHost(id string) bool {
 
 // probeHost calls Options.HostCheck while the run is held on the host and, when it passes,
 // ends the hold: the hold is cleared in the store, each task still blocked with the reason it
-// ended with goes back to pending and the wait reasons of the hold are cleared. A failing
+// ended with goes back to pending and the waits of the hold are cleared. A failing
 // check keeps the hold.
 func (s *Scheduler) probeHost(ctx, bg context.Context, st *runState) error {
 	if st.host == nil || ctx.Err() != nil {
@@ -194,14 +187,8 @@ func (s *Scheduler) probeHost(ctx, bg context.Context, st *runState) error {
 			return err
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(st.waits)) {
-		if st.waits[id] != WaitHost {
-			continue
-		}
-		if err := s.Store.SetWaitReason(bg, id, ""); err != nil {
-			return err
-		}
-		delete(st.waits, id)
+	if _, err := s.releaseWaits(bg, st, store.WaitHold, store.WaitHoldHost); err != nil {
+		return err
 	}
 	s.logf("host works again; resuming")
 	return nil

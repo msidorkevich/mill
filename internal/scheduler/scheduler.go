@@ -97,7 +97,7 @@ type Scheduler struct {
 	// and the previous ones kept. MaxParallel and MaxInFlight are the limits Run starts with.
 	Limits func() (maxParallel, maxInFlight, maxParallelGates int)
 	// BatteryAgents, when set, gives the agent cap battery mode puts on Limits now, or 0 when
-	// battery mode gives none. While it is above 0 the wait reason for the in-flight bound
+	// battery mode gives none. While it is above 0 the wait for the in-flight bound
 	// names battery mode instead of max_in_flight. Run reads it with Limits.
 	BatteryAgents func() int
 	// batteryAgents is the value BatteryAgents last gave; zero until then. Run resets it.
@@ -196,8 +196,8 @@ type Options struct {
 	// RepoDir; while it is red, a ready pending task whose owns (reach.OwnPaths) reach a
 	// failing package does not start, nor does any non-docs task while the reach is Unknown
 	// or Everything, cannot be decided, or a failing check names no package. Such a task gets
-	// a wait reason starting with store.BaseRedWaitPrefix. BaseReach runs at most once per
-	// task per base head. Once the base is no longer red the wait reasons are cleared and the
+	// a wait of kind store.WaitBaseRed. BaseReach runs at most once per
+	// task per base head. Once the base is no longer red those waits are cleared and the
 	// tasks start. Running tasks, followed tasks and keeper work are not held. The base is
 	// read again each RunOptions.PollInterval. Nil uses reach.ReachPaths in RepoDir with
 	// ReachConfig, whose ci_reach_cmd tells what the owns reach.
@@ -776,9 +776,8 @@ type runState struct {
 	marked  map[string]bool // goals set running by this run since they were last ended
 	singles []string        // single tasks started, in start order
 	busy    map[string]bool // busy tasks already logged
-	// waits are the wait reasons this run last recorded, per task; a task without one has no
-	// entry.
-	waits map[string]string
+	// waits are the waits this run last recorded, per task; a task without one has no entry.
+	waits map[string]store.Wait
 	// doneBefore says, for a dependency that is not done, whether it was done before; it is
 	// read from its events once and forgotten when it is done.
 	doneBefore map[string]bool
@@ -1030,7 +1029,7 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions) (RunResult, error) {
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.Command{}, keeperNotes: map[int64]string{}, gateSlots: map[int64]func() error{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, reopened: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, ancestorHolds: map[string]string{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
-		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]string{}, doneBefore: map[string]bool{}, slots: slots,
+		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]store.Wait{}, doneBefore: map[string]bool{}, slots: slots,
 		limits: map[string]*limitHit{}, auth: map[string]bool{}}
 	if st.claimer.Owner == "" {
 		st.claimer = store.NewClaimer("run")
@@ -1195,7 +1194,7 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions) (RunResult, error) {
 		loopErr = errors.Join(loopErr, err)
 	}
 	// Nothing starts any more: no task waits for this run.
-	if err := s.clearWaitReasons(bg, st); err != nil {
+	if err := s.clearWaits(bg, st); err != nil {
 		loopErr = errors.Join(loopErr, err)
 	}
 	if loopErr != nil {
@@ -1707,7 +1706,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		if dep != "" {
 			// The ancestor's new head moves the task's base too.
 			delete(st.upToDate, t.ID)
-			if err := s.setWaitReason(bg, st, t, parentRedoReason(dep)); err != nil {
+			if err := s.setWait(bg, st, t, redoWait(dep)); err != nil {
 				return waiting, err
 			}
 			continue
@@ -1733,40 +1732,40 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		if !ready {
 			// A dependency that is to change again moves the task's base too.
 			delete(st.upToDate, t.ID)
-			reason := ""
+			var w store.Wait
 			if t.Status == store.TaskPending {
 				dep, err := s.redoneDep(bg, st, sch.Deps[t.ID], status)
 				if err != nil {
 					return waiting, err
 				}
 				if dep != "" {
-					reason = parentRedoReason(dep)
+					w = redoWait(dep)
 				}
 			}
-			if err := s.setWaitReason(bg, st, t, reason); err != nil {
+			if err := s.setWait(bg, st, t, w); err != nil {
 				return waiting, err
 			}
 			continue
 		}
 		if st.host != nil {
 			// The host does not work: nothing starts until it does.
-			if err := s.setWaitReason(bg, st, t, WaitHost); err != nil {
+			if err := s.setWait(bg, st, t, store.Wait{Kind: store.WaitHold, Ref: store.WaitHoldHost}); err != nil {
 				return waiting, err
 			}
 			continue
 		}
 		if st.unreach != nil {
 			// The API or origin cannot be reached: nothing starts until it can.
-			if err := s.setWaitReason(bg, st, t, WaitReachable); err != nil {
+			if err := s.setWait(bg, st, t, store.Wait{Kind: store.WaitHold, Ref: store.WaitHoldReachable}); err != nil {
 				return waiting, err
 			}
 			continue
 		}
 		if base != nil && !follow {
 			// The base branch is red: a new attempt that its failures reach waits for green.
-			if why := s.baseHeldReason(ctx, st, base, t); why != "" {
+			if w := s.baseHeldWait(ctx, st, base, t); !w.IsZero() {
 				waiting = true
-				if err := s.setWaitReason(bg, st, t, why); err != nil {
+				if err := s.setWait(bg, st, t, w); err != nil {
 					return waiting, err
 				}
 				continue
@@ -1778,29 +1777,25 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		}
 		if st.heldRunner(next) || st.slots.isPaused(next) {
 			// Its next agent runs on a limited or logged-out runner.
-			if err := s.setWaitReason(bg, st, t, ""); err != nil {
+			if err := s.setWait(bg, st, t, store.Wait{}); err != nil {
 				return waiting, err
 			}
 			continue
 		}
-		reason := ""
+		var w store.Wait
 		if glob, with := overlapsRunning(t, st.running); with != "" {
-			reason = fmt.Sprintf("waiting: shares %s with %s (running)", glob, with)
+			w = store.Wait{Kind: store.WaitTask, Tasks: []string{with}, Detail: glob}
 		} else if ciFirst != "" {
-			reason = fmt.Sprintf("waiting: CI fix of %s takes the next agent slot", ciFirst)
+			w = store.Wait{Kind: store.WaitTask, Tasks: []string{ciFirst}, For: store.WaitForCIFix}
 		} else if n := s.maxInFlight(); st.inFlight() >= n {
+			w = store.Wait{Kind: store.WaitSlot, Ref: store.WaitSlotInFlight, Limit: n}
 			if b := s.batteryAgents; b > 0 {
-				reason = "waiting: on battery, one agent at a time"
-				if b > 1 {
-					reason = fmt.Sprintf("waiting: on battery, %d agents at a time", b)
-				}
-			} else {
-				reason = fmt.Sprintf("waiting: max_in_flight = %d tasks started", n)
+				w.Detail, w.Limit = store.WaitDetailBattery, b
 			}
 		}
-		if reason != "" {
+		if !w.IsZero() {
 			waiting = true
-			if err := s.setWaitReason(bg, st, t, reason); err != nil {
+			if err := s.setWait(bg, st, t, w); err != nil {
 				return waiting, err
 			}
 			continue
@@ -1813,15 +1808,15 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			waiting = true
 			if !loadHeld && !st.slots.isPaused(next) {
 				slotsFull = true
-				reason = fmt.Sprintf("waiting for a free agent slot (max_parallel = %d)", st.slots.size())
+				w = store.Wait{Kind: store.WaitSlot, Ref: store.WaitSlotAgents, Limit: st.slots.size()}
 			}
-			if err := s.setWaitReason(bg, st, t, reason); err != nil {
+			if err := s.setWait(bg, st, t, w); err != nil {
 				return waiting, err
 			}
 			continue
 		}
-		// It has a slot: nothing a wait reason names holds it any more.
-		if err := s.setWaitReason(bg, st, t, ""); err != nil {
+		// It has a slot: nothing a wait names holds it any more.
+		if err := s.setWait(bg, st, t, store.Wait{}); err != nil {
 			st.slots.untake()
 			return waiting, err
 		}
@@ -2995,7 +2990,7 @@ func (s *Scheduler) retryChecked(bg context.Context, st *runState, id, reason, w
 
 // holdForAncestor puts pending task id on hold when a step before its start failed with why
 // while an ancestor of it is being redone, and reports whether it did: the task stays pending
-// with a wait reason naming the ancestor, and the step runs again once the ancestor is done.
+// with a wait naming the ancestor, and the step runs again once the ancestor is done.
 func (s *Scheduler) holdForAncestor(bg context.Context, st *runState, id, why string) (bool, error) {
 	dep, err := s.redoneAncestor(bg, id)
 	if err != nil || dep == "" {
@@ -3005,12 +3000,12 @@ func (s *Scheduler) holdForAncestor(bg context.Context, st *runState, id, why st
 	if err != nil {
 		return false, err
 	}
-	reason := parentRedoReason(dep)
-	if err := s.setWaitReason(bg, st, t, reason); err != nil {
+	w := redoWait(dep)
+	if err := s.setWait(bg, st, t, w); err != nil {
 		return false, err
 	}
 	st.ancestorHolds[id] = dep
-	s.logf("%s: %s (%s)", id, reason, why)
+	s.logf("%s: %s (%s)", id, w.Text(), why)
 	return true, nil
 }
 
@@ -3474,10 +3469,9 @@ func overlapsRunning(t store.Task, running map[string]store.Task) (glob, with st
 	return "", ""
 }
 
-// parentRedoReason is the wait reason of a task whose dependency dep was done before and is
-// being redone.
-func parentRedoReason(dep string) string {
-	return "waiting for " + dep + " to be published again"
+// redoWait is the wait of a task whose dependency dep was done before and is being redone.
+func redoWait(dep string) store.Wait {
+	return store.Wait{Kind: store.WaitParent, Tasks: []string{dep}, For: store.WaitForRedo}
 }
 
 // redoneDep returns the first of deps that is not done in status, not dropped, and was done
@@ -3523,30 +3517,47 @@ func (s *Scheduler) wasDone(bg context.Context, id string) (bool, error) {
 	return false, nil
 }
 
-// setWaitReason records why ready task t, as this poll read it, does not start; "" clears what
-// this run recorded. A reason that has not changed since an earlier poll causes no store call,
-// unless the stored one was cleared meanwhile (a status change, another run's recovery).
-func (s *Scheduler) setWaitReason(bg context.Context, st *runState, t store.Task, reason string) error {
-	if st.waits[t.ID] == reason && (reason == "" || t.WaitReason != "") {
+// setWait records why ready task t, as this poll read it, does not start; the zero wait clears
+// what this run recorded. A wait that has not changed since an earlier poll causes no store
+// call, unless the stored one was cleared meanwhile (a status change, another run's recovery).
+func (s *Scheduler) setWait(bg context.Context, st *runState, t store.Task, w store.Wait) error {
+	if st.waits[t.ID].Equal(w) && (w.IsZero() || t.Wait != nil) {
 		return nil
 	}
-	if err := s.Store.SetWaitReason(bg, t.ID, reason); err != nil {
+	if err := s.Store.SetWait(bg, t.ID, w); err != nil {
 		return err
 	}
-	if reason == "" {
+	if w.IsZero() {
 		delete(st.waits, t.ID)
 	} else {
-		st.waits[t.ID] = reason
+		st.waits[t.ID] = w
 	}
 	return nil
 }
 
-// clearWaitReasons clears every wait reason this run recorded and did not clear yet. It tries
-// each one, also after a failure.
-func (s *Scheduler) clearWaitReasons(bg context.Context, st *runState) error {
+// releaseWaits clears the waits of kind and ref this run recorded, of any ref when ref is "",
+// and reports whether there were any.
+func (s *Scheduler) releaseWaits(bg context.Context, st *runState, kind, ref string) (bool, error) {
+	released := false
+	for _, id := range slices.Sorted(maps.Keys(st.waits)) {
+		if w := st.waits[id]; w.Kind != kind || (ref != "" && w.Ref != ref) {
+			continue
+		}
+		if err := s.Store.SetWait(bg, id, store.Wait{}); err != nil {
+			return released, err
+		}
+		delete(st.waits, id)
+		released = true
+	}
+	return released, nil
+}
+
+// clearWaits clears every wait this run recorded and did not clear yet. It tries each one,
+// also after a failure.
+func (s *Scheduler) clearWaits(bg context.Context, st *runState) error {
 	var errs []error
 	for _, id := range slices.Sorted(maps.Keys(st.waits)) {
-		if err := s.Store.SetWaitReason(bg, id, ""); err != nil {
+		if err := s.Store.SetWait(bg, id, store.Wait{}); err != nil {
 			errs = append(errs, err)
 			continue
 		}

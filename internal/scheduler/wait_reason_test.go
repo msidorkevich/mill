@@ -27,14 +27,14 @@ func swrAwait(t *testing.T, s *store.Store, id, want string, end testenv.End) {
 	}, end)
 }
 
-// swrCountWrites makes the store's database log every non-empty wait reason written, and
+// swrCountWrites makes the store's database log every wait written, and
 // returns how many were written for a task so far.
 func swrCountWrites(t *testing.T, s *store.Store) func(id string) int {
 	t.Helper()
 	for _, q := range []string{
-		`CREATE TABLE swr_writes (id TEXT, reason TEXT)`,
-		`CREATE TRIGGER swr_log AFTER UPDATE OF wait_reason ON tasks WHEN NEW.wait_reason <> ''
-			BEGIN INSERT INTO swr_writes VALUES (NEW.id, NEW.wait_reason); END`,
+		`CREATE TABLE swr_writes (id TEXT, wait TEXT)`,
+		`CREATE TRIGGER swr_log AFTER UPDATE OF wait ON tasks WHEN NEW.wait <> ''
+			BEGIN INSERT INTO swr_writes VALUES (NEW.id, NEW.wait); END`,
 	} {
 		if _, err := s.DB().Exec(q); err != nil {
 			t.Fatal(err)
