@@ -18,8 +18,7 @@ import (
 // the bare repository's path.
 func addRemote(t *testing.T, root string) string {
 	t.Helper()
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	gitC(t, root, "init", "-q", "--bare", bare)
+	bare := cliTmplBare(t)
 	gitC(t, root, "remote", "add", "origin", bare)
 	gitC(t, root, "push", "-q", "origin", "main")
 	return bare

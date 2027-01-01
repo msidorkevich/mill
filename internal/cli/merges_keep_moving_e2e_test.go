@@ -180,7 +180,7 @@ func mkmStackRepo(t *testing.T, g *gates) (root, bare string, fg *mkmForge) {
 	logDoc := `in=$(cat); doc=$(printf '%s' "$in" | tr -d '\n'); printf '%s\n' "$doc" >> '` + fg.log + `'; `
 	pub := logDoc + `exit 0`
 	// A pr-state query is answered from the bare remote: merged once the branch is on main.
-	bare = filepath.Join(t.TempDir(), "remote.git")
+	bare = cliTmplBareOnMain(t)
 	status := logDoc + `case "$MILL_HOOK_EVENT" in
 pr-state) br=$(printf '%s' "$doc" | sed -n 's/.*"branch":"\([^"]*\)".*/\1/p'); st=open
   git -C '` + bare + `' merge-base --is-ancestor "refs/heads/$br" refs/heads/main 2>/dev/null && st=merged
@@ -200,9 +200,7 @@ printf '{"schema":"mill/status@1","state":"%s","url":"","checks":[]}\n' "$st"
 		testenv.WriteExecutable(t, p, []byte(body))
 	}
 
-	gitC(t, t.TempDir(), "init", "-q", "--bare", "--initial-branch=main", bare)
-	seed := gitRepo(t)
-	gitC(t, seed, "checkout", "-q", "-b", "main")
+	seed := cliTmplRepoOnMain(t)
 	gitC(t, seed, "commit", "-q", "--allow-empty", "-m", "initial")
 	gitC(t, seed, "remote", "add", "origin", bare)
 	gitC(t, seed, "push", "-q", "origin", "main")

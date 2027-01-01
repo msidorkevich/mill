@@ -36,7 +36,7 @@ func cmdRepo(t *testing.T, g *gates, parallel, script, plan string, ids ...strin
 	fg.log = filepath.Join(fg.dir, "docs.log")
 	logDoc := `in=$(cat); doc=$(printf '%s' "$in" | tr -d '\n'); printf '%s\n' "$doc" >> '` + fg.log + `'; `
 	pub := logDoc + `exit 0`
-	bare = filepath.Join(t.TempDir(), "remote.git")
+	bare = cliTmplBareOnMain(t)
 	status := logDoc + `case "$MILL_HOOK_EVENT" in
 pr-state) br=$(printf '%s' "$doc" | sed -n 's/.*"branch":"\([^"]*\)".*/\1/p'); st=open
   git -C '` + bare + `' merge-base --is-ancestor "refs/heads/$br" refs/heads/main 2>/dev/null && st=merged
@@ -55,9 +55,7 @@ printf '{"schema":"mill/status@1","state":"%s","url":"","checks":[],"draft":true
 	testenv.WriteExecutable(t, pubSh, []byte(pub))
 	testenv.WriteExecutable(t, statusSh, []byte(status))
 
-	gitC(t, t.TempDir(), "init", "-q", "--bare", "--initial-branch=main", bare)
-	seed := gitRepo(t)
-	gitC(t, seed, "checkout", "-q", "-b", "main")
+	seed := cliTmplRepoOnMain(t)
 	gitC(t, seed, "commit", "-q", "--allow-empty", "-m", "initial")
 	gitC(t, seed, "remote", "add", "origin", bare)
 	gitC(t, seed, "push", "-q", "origin", "main")
