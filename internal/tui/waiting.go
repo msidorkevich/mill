@@ -8,8 +8,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// waitingNote is the short form of a verified, approved task's waiting reason shown on its
-// Tasks pane row: the reason up to its first ';', with "<goal>/<id>" of the same goal's tasks
+// waitingNote is the short form of a task's waiting reason shown on its Tasks pane row: the reason up to its first ';', with "<goal>/<id>" of the same goal's tasks
 // shortened to "<id>", cut to maxW columns with '…'. It returns "" when nothing fits.
 func waitingNote(goal, reason string, maxW int) string {
 	if i := strings.IndexByte(reason, ';'); i >= 0 {
@@ -38,14 +37,11 @@ func waitingNote(goal, reason string, maxW int) string {
 	return b.String() + "…"
 }
 
-// rowWaiting is why t waits, for its Tasks pane row: an approved task's wait in the approval
-// queue, or why a pending task does not start; "" if neither.
+// rowWaiting is what t waits on, as its Tasks pane row and its detail show it: the wait of a
+// pending or an approved queued task, and any dead wait; "" otherwise.
 func rowWaiting(t goalTask) string {
-	if t.Waiting != "" {
+	if t.WaitDead || t.Status == store.TaskPending || t.Status == store.TaskVerified && t.Approved {
 		return t.Waiting
-	}
-	if t.Status == store.TaskPending {
-		return t.WaitReason
 	}
 	return ""
 }

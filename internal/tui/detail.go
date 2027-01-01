@@ -37,7 +37,6 @@ type reviewShow struct {
 	Verdict  *prompt.VerifierOutput `json:"verdict"`
 	Gate     *gate.Result           `json:"gate"`
 	Approval string                 `json:"approval"`
-	Waiting  string                 `json:"waiting"`
 }
 
 // detailMsg carries what one refresh read through the CLI. Each *Err holds the failure (with
@@ -404,7 +403,7 @@ func (v *detailView) blockClears(t store.Task) string {
 }
 
 // writeNow renders, in full, what mill does with the task now: the move phase of its claim
-// (with the newest gate log while it gates) and why a pending task does not start.
+// (with the newest gate log while it gates) and what the task waits on (rowWaiting).
 func (v *detailView) writeNow(b *strings.Builder, paths project.Paths, width int) {
 	if v.snap == nil {
 		return
@@ -421,8 +420,8 @@ func (v *detailView) writeNow(b *strings.Builder, paths project.Paths, width int
 	}
 	for _, ts := range snap.Tasks {
 		for _, t := range ts {
-			if t.ID == v.task && t.Status == store.TaskPending && t.WaitReason != "" {
-				line("waiting: " + t.WaitReason)
+			if why := rowWaiting(t); t.ID == v.task && why != "" {
+				line("waiting: " + why)
 			}
 		}
 	}
@@ -432,9 +431,6 @@ func (v *detailView) writeNow(b *strings.Builder, paths project.Paths, width int
 func writeReview(b *strings.Builder, r reviewShow) {
 	if r.Approval != "" {
 		fmt.Fprintf(b, "approval: %s\n", r.Approval)
-	}
-	if r.Waiting != "" {
-		fmt.Fprintf(b, "waiting: %s\n", r.Waiting)
 	}
 	if r.Verdict == nil {
 		b.WriteString("last verdict: none\n")
