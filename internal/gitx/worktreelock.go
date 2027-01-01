@@ -11,7 +11,8 @@ import (
 )
 
 // worktreeLockFile is the name, inside the git common dir, of the file whose flock serializes
-// worktree administration (git worktree add/remove/prune/move/repair) across processes.
+// worktree administration (git worktree add/remove/prune/move/repair) and listing across
+// processes.
 const worktreeLockFile = "mill-worktrees.lock"
 
 // worktreeLockPoll is how often a blocked flock is retried.

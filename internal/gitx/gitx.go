@@ -131,13 +131,25 @@ func BranchExists(ctx context.Context, dir, name string) bool {
 // administration lock (lockWorktreeAdmin): git commands that change .git/worktrees race
 // when run concurrently in one repository.
 func worktreeAdmin(ctx context.Context, repo string, args ...string) error {
+	_, err := worktreeLocked(ctx, repo, args...)
+	return err
+}
+
+// worktreeLocked is worktreeAdmin returning the command's output.
+func worktreeLocked(ctx context.Context, repo string, args ...string) (string, error) {
 	unlock, err := lockWorktreeAdmin(ctx, repo)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer unlock()
-	_, err = Run(ctx, repo, append([]string{"worktree"}, args...)...)
-	return err
+	return Run(ctx, repo, append([]string{"worktree"}, args...)...)
+}
+
+// ListWorktrees returns `git worktree list --porcelain` of repo. It holds the worktree
+// administration lock: git fails the listing when it reads the record of a worktree that is
+// still being added.
+func ListWorktrees(ctx context.Context, repo string) (string, error) {
+	return worktreeLocked(ctx, repo, "list", "--porcelain")
 }
 
 // AddWorktree creates a new branch at startSHA and checks it out in a new worktree at path.
