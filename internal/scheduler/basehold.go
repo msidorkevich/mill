@@ -76,6 +76,12 @@ func (s *Scheduler) baseHeldReason(ctx context.Context, st *runState, base *stor
 	if why, ok := st.base.decisions[t.ID]; ok {
 		return why
 	}
+	if fixes, err := s.Store.FlakyFixes(ctx, t.GoalID); err != nil {
+		s.logf("%s: cannot tell whether its goal is a flaky-fix goal: %v; deciding by what its owns reach", t.ID, err)
+	} else if len(fixes) > 0 {
+		st.base.decisions[t.ID] = ""
+		return ""
+	}
 	fn := st.o.BaseReach
 	if fn == nil {
 		cfg := st.o.ReachConfig
