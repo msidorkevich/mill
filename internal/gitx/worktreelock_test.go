@@ -189,3 +189,51 @@ func TestWorktreeAdminLockWaitHonoursContext(t *testing.T) {
 		}
 	})
 }
+
+func TestListWorktreesWaitsForAWorktreeThatIsBeingAdded(t *testing.T) {
+	t.Parallel()
+	r := repo(t)
+	ctx := testenv.HangContext(t)
+	unlock, err := lockWorktreeAdmin(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	// The record as `git worktree add` leaves it for a moment: commondir made, not yet written.
+	record := filepath.Join(r, ".git", "worktrees", "half")
+	if err := os.MkdirAll(record, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"gitdir":    filepath.Join(t.TempDir(), ".git") + "\n",
+		"commondir": "",
+	} {
+		if err := os.WriteFile(filepath.Join(record, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	waitCtx, waiting := withLockWait(ctx)
+	var list string
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		list, err = ListWorktrees(waitCtx, r)
+		done <- err
+	}()
+	select {
+	case <-waiting:
+	case err := <-done:
+		t.Fatalf("listed the worktrees while one was being added: %v", err)
+	}
+	if err := os.RemoveAll(record); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if err := testenv.Receive(t, "the listing after the add ended", done); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(list, "worktree "); n != 1 {
+		t.Fatalf("listed %d work trees, want only the main one:\n%s", n, list)
+	}
+}

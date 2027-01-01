@@ -84,7 +84,7 @@ func (w *Worktree) remove(ctx context.Context) error {
 
 // worktreeListed reports whether git records a worktree at dir.
 func worktreeListed(ctx context.Context, repo, dir string) (bool, error) {
-	out, err := gitx.Run(ctx, repo, "worktree", "list", "--porcelain")
+	out, err := gitx.ListWorktrees(ctx, repo)
 	if err != nil {
 		return false, fmt.Errorf("list worktrees: %w", err)
 	}
