@@ -137,7 +137,7 @@ func TestGoalShowAndWatchPrintWaitReasonOfPendingTask(t *testing.T) {
 	}
 	// Once with something running, once with nothing running.
 	paths := project.PathsAt(root)
-	want := "\ng1/b  waiting: " + reason + "\n"
+	want := "\nBlocked, clears by itself (1)\ng1/b  until an agent slot is free (max_parallel = 2)\n"
 	if out := cslRender(t, paths, s); !strings.Contains(out, want) {
 		t.Errorf("watch lacks %q:\n%s", want, out)
 	}
@@ -207,9 +207,11 @@ b   blocked (checks)                 0         0       0.00
 	}
 	watch(`all tasks: 1 running, 1 blocked
 
+Running (2)
 g1/a  implement #2  running 1m05s
 ` + fmt.Sprintf("g1/b  claimed by %s (pid %d): moving it  held 1m00s\n", c.Command, c.PID) +
-		`g1/b  waiting: the operator: the checks failed
+		`Needs you (1)
+g1/b  blocked, the operator: the checks failed; something runs on it now: act when that ends
 
 TASK  ATTEMPT  ROLE       ELAPSED  TOKENS  COST    LATEST ACTION
 g1/a  #2       implement  1m05s    1,234   ~$0.50  Bash go test ./...
@@ -223,5 +225,5 @@ g1/a  #2       implement  1m05s    1,234   ~$0.50  Bash go test ./...
 		t.Fatal(err)
 	}
 	storetest.SetStatus(t, s, "g1/a", store.TaskPending)
-	watch("all tasks: 1 pending, 1 blocked\n\ng1/b  waiting: the operator: the checks failed\n")
+	watch("all tasks: 1 pending, 1 blocked\n\nNeeds you (1)\ng1/b  blocked: the checks failed; resolve it, then run: mill task retry g1/b\n")
 }

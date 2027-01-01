@@ -107,8 +107,8 @@ func TestRunningNowPaneListsEverything(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the running rows: %v", err)
 	}
-	if len(want) != 5 {
-		t.Fatalf("the store has %d running rows, want 5: %+v", len(want), want)
+	if len(want) != 7 {
+		t.Fatalf("the store has %d running rows, want 5 under 2 headers: %+v", len(want), want)
 	}
 
 	f := NewFakeRunner()
@@ -119,11 +119,11 @@ func TestRunningNowPaneListsEverything(t *testing.T) {
 	opts.NeedsRefresh = time.Millisecond
 	opts.Running = rnxRunning(s)
 	m := dashModel(t, opts, 300) // wide: at least sideBySideWidth columns, so each row fits its frame
-	if got := len(m.snap.RunningNow); got != 5 {
-		t.Fatalf("snapshot has %d Running now rows, want 5: %+v", got, m.snap.RunningNow)
+	if got := len(m.snap.RunningNow); got != 7 {
+		t.Fatalf("snapshot has %d Running now rows, want 5 under 2 headers: %+v", got, m.snap.RunningNow)
 	}
 
-	if got, wait := nowrun.Line(want[4], clock), "g1/e  waiting: waits for a combined check with g2/a (both change e.go)"; got != wait {
+	if got, wait := nowrun.Line(want[6], clock), "g1/e  until a combined check with g2/a passes (both change e.go)"; got != wait {
 		t.Errorf("the wait row is %q, want %q", got, wait)
 	}
 
@@ -142,8 +142,8 @@ func TestRunningNowPaneListsEverything(t *testing.T) {
 		}
 	}
 
-	// Tab three times from Goals reaches Running now; three downs select the task rebase row, g1/d.
-	press(m, "tab", "tab", "tab", "down", "down", "down")
+	// Tab three times from Goals reaches Running now; two downs select the task rebase row, g1/d.
+	press(m, "tab", "tab", "tab", "down", "down")
 	if m.focus != paneRunning {
 		t.Fatalf("focus = %d after tab, want Running now (%d)", m.focus, paneRunning)
 	}

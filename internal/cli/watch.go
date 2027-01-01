@@ -202,13 +202,11 @@ func renderWatch(ctx context.Context, w io.Writer, paths project.Paths, cfg conf
 	if err != nil {
 		return err
 	}
+	// The table shows the claim of a task it lists through the task's move phase.
+	rows = nowrun.Filter(rows, func(r nowrun.Row) bool { return r.Kind != nowrun.KindOperation || !inTable[r.TaskID] })
 	var lines []string
 	for _, r := range rows {
 		if r.Kind == nowrun.KindOperation {
-			// The table shows the claim of a task it lists through the task's move phase.
-			if inTable[r.TaskID] {
-				continue
-			}
 			if c, ok := claims[r.TaskID]; ok && c.MovePhase != "" {
 				r.State = moveDetail(c)
 			}
@@ -231,7 +229,7 @@ func renderWatch(ctx context.Context, w io.Writer, paths project.Paths, cfg conf
 	return renderRunning(w, paths, running, stages, moves, now)
 }
 
-// wrnRows returns the running now rows at now of the tasks in statuses, and the repository commands
+// wrnRows returns the running now rows at now of the tasks in statuses by group, and the repository commands
 // when sel is empty (nothing narrows the watch).
 func wrnRows(ctx context.Context, paths project.Paths, cfg config.Config, s *store.Store, sel string,
 	statuses map[string]string, now time.Time) ([]nowrun.Row, error) {
@@ -239,13 +237,10 @@ func wrnRows(ctx context.Context, paths project.Paths, cfg config.Config, s *sto
 	if err != nil {
 		return nil, err
 	}
-	var rows []nowrun.Row
-	for _, r := range all {
-		if _, ok := statuses[r.TaskID]; ok || (r.TaskID == "" && sel == "") {
-			rows = append(rows, r)
-		}
-	}
-	return rows, nil
+	return nowrun.Filter(all, func(r nowrun.Row) bool {
+		_, ok := statuses[r.TaskID]
+		return ok || (r.TaskID == "" && sel == "")
+	}), nil
 }
 
 // moveDetail describes the move phase of claim c; while it gates after a rebase, the newest

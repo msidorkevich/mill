@@ -9,11 +9,13 @@ import (
 )
 
 // runningPane is the Running now pane: what runs now and what waits (nowrun.Rows), one
-// nowrun.Line per row.
+// nowrun.Line per row. Header rows are kept apart from rows, so the cursor never is on one.
 type runningPane struct {
-	rows   []nowrun.Row
-	err    error
-	cursor int
+	rows []nowrun.Row
+	// headers are the header rows, by the index in rows of the row each is drawn above.
+	headers map[int]nowrun.Row
+	err     error
+	cursor  int
 }
 
 // set lists the rows of snap. The cursor stays on the same row (same kind, task and what)
@@ -24,7 +26,14 @@ func (p *runningPane) set(snap snapshot) {
 	if had {
 		sel = p.rows[p.cursor]
 	}
-	p.rows, p.err = snap.RunningNow, snap.RunningNowErr
+	p.rows, p.headers, p.err = nil, map[int]nowrun.Row{}, snap.RunningNowErr
+	for _, r := range snap.RunningNow {
+		if r.Kind == nowrun.KindHeader {
+			p.headers[len(p.rows)] = r
+			continue
+		}
+		p.rows = append(p.rows, r)
+	}
 	p.cursor = min(max(p.cursor, 0), max(len(p.rows)-1, 0))
 	if !had {
 		return
@@ -49,7 +58,8 @@ func (p *runningPane) SelectedTask() string {
 	return p.rows[p.cursor].TaskID
 }
 
-// View draws one nowrun.Line per row at now, each cut to width, with the cursor row marked.
+// View draws one nowrun.Line per row and header at now, each cut to width, with the cursor row
+// marked.
 func (p *runningPane) View(width, height int, now time.Time) string {
 	var b strings.Builder
 	if p.err != nil {
@@ -61,14 +71,19 @@ func (p *runningPane) View(width, height int, now time.Time) string {
 		}
 		return clip(b.String(), width, height)
 	}
-	rows := make([]string, len(p.rows))
+	var lines []string
+	cursor := 0 // the line of the cursor row
 	for i, r := range p.rows {
+		if h, ok := p.headers[i]; ok {
+			lines = append(lines, nowrun.Line(h, now))
+		}
 		mark := "  "
 		if i == p.cursor {
 			mark = markSelected + " "
+			cursor = len(lines)
 		}
-		rows[i] = mark + nowrun.Line(r, now)
+		lines = append(lines, mark+nowrun.Line(r, now))
 	}
-	b.WriteString(window(rows, p.cursor, height-strings.Count(b.String(), "\n")))
+	b.WriteString(window(lines, cursor, height-strings.Count(b.String(), "\n")))
 	return clip(b.String(), width, height)
 }

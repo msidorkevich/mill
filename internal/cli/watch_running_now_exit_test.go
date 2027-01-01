@@ -120,7 +120,30 @@ func TestWatchListsEverythingRunning(t *testing.T) {
 	if wexLine(out, "g1/c  claimed by task rebase (pid ") == "" || !strings.Contains(out, "resolving conflicts in a.go") {
 		t.Errorf("watch lacks the rebase claim of g1/c resolving conflicts in a.go:\n%s", out)
 	}
-	if wexLine(out, "g1/d  waiting: waits for a combined check with g1/e (both change a.go)") == "" {
+	if wexLine(out, "g1/d  until a combined check with g1/e passes (both change a.go)") == "" {
 		t.Errorf("watch lacks the waiting task g1/d naming g1/e:\n%s", out)
+	}
+	if !strings.Contains(out, "\nRunning (3)\n") || !strings.Contains(out, "\nBlocked, clears by itself (2)\n") {
+		t.Errorf("watch lacks the headers of 3 running and 2 blocked rows:\n%s", out)
+	}
+
+	// Narrowed to a task, the headers count its rows only and a group without any has no header.
+	r = run(t, root, nil, "watch", "g1/a", "--once")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "\nRunning (1)\ngate g1/a  running ") ||
+		!strings.Contains(r.stdout, "\nBlocked, clears by itself (1)\ngate g1/a  queued ") {
+		t.Errorf("watch g1/a = %+v, want one running and one blocked row under their headers", r)
+	}
+	r = run(t, root, nil, "watch", "g1/d", "--once")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "\nBlocked, clears by itself (1)\ng1/d  until ") || strings.Contains(r.stdout, "Running (") {
+		t.Errorf("watch g1/d = %+v, want its wait under its header and no Running header", r)
+	}
+
+	// The table lists g1/c once it runs an agent, so its claim has no row and is not counted.
+	if _, err := s.StartAttempt(ctx, "g1/c", 1, "implement"); err != nil {
+		t.Fatal(err)
+	}
+	r = run(t, root, nil, "watch", "g1/c", "--once")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "\nRunning (1)\ng1/c  implement #1  running ") || strings.Contains(r.stdout, "claimed by") {
+		t.Errorf("watch g1/c = %+v, want only its agent counted under Running", r)
 	}
 }
