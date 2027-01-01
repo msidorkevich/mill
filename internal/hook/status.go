@@ -71,9 +71,17 @@ type StatusCheck struct {
 	Cancelled string `json:"cancelled,omitempty"`
 }
 
-// CancelledNoRunner is the only allowed value of StatusCheck.Cancelled: the check's CI job was
-// cancelled before any runner picked it up.
-const CancelledNoRunner = "no-runner"
+// Values of StatusCheck.Cancelled. A check with either mark must be pending.
+const (
+	// CancelledNoRunner marks a check whose CI job was cancelled before any runner picked it up.
+	CancelledNoRunner = "no-runner"
+	// CancelledRun marks a check that stands for a CI workflow run of the head that was
+	// cancelled and can be re-run.
+	CancelledRun = "run"
+)
+
+// StatusCancelled are the allowed values of StatusCheck.Cancelled.
+var StatusCancelled = []string{CancelledNoRunner, CancelledRun}
 
 // ParseStatus reads the last JSON object in stdout (one that starts a line) as a
 // mill/status@1 document and validates it. A check summary longer than 2048 bytes is cut; of
@@ -111,8 +119,8 @@ func ParseStatus(stdout []byte) (Status, error) {
 			return Status{}, fmt.Errorf("check %q has state %q, want one of %v", c.Name, c.State, StatusStates)
 		}
 		if c.Cancelled != "" {
-			if c.Cancelled != CancelledNoRunner {
-				return Status{}, fmt.Errorf("check %q has cancelled %q, want %q", c.Name, c.Cancelled, CancelledNoRunner)
+			if !validCancelled(c.Cancelled) {
+				return Status{}, fmt.Errorf("check %q has cancelled %q, want one of %v", c.Name, c.Cancelled, StatusCancelled)
 			}
 			if c.State != "pending" {
 				return Status{}, fmt.Errorf("check %q has cancelled %q with state %q, want state \"pending\"", c.Name, c.Cancelled, c.State)
@@ -151,6 +159,15 @@ func lastObject(b []byte) (json.RawMessage, bool) {
 
 func validState(s string) bool {
 	for _, v := range StatusStates {
+		if s == v {
+			return true
+		}
+	}
+	return false
+}
+
+func validCancelled(s string) bool {
+	for _, v := range StatusCancelled {
 		if s == v {
 			return true
 		}
