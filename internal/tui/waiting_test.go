@@ -11,10 +11,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/waits"
 )
 
 // wrdStore is a temporary store with g1's tasks a (pending) and b (depends on a; verified,
@@ -39,52 +41,80 @@ func wrdStore(t *testing.T) *store.Store {
 	if err := s.ApproveTask(ctx, "g1/b", 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RecordApprovalWaiting(ctx, "g1/b", 1, "publishes when g1/a lands; run mill sync g1 to land it"); err != nil {
+	if _, err := s.RecordApprovalWait(ctx, "g1/b", 1, store.Wait{Kind: store.WaitParent, For: store.WaitForLand, Tasks: []string{"g1/a"}}); err != nil {
 		t.Fatal(err)
 	}
 	return s
 }
 
-// wrdModel renders the dashboard over s at width.
-func wrdModel(t *testing.T, s Store, width int) *Model {
+// wrdOptions are dashOptions over s with the waits derived from it.
+func wrdOptions(t *testing.T, s *store.Store) Options {
 	t.Helper()
-	m := New(dashOptions(t, s))
+	opts := dashOptions(t, s)
+	opts.Waits = func(ctx context.Context) (map[string]waits.TaskWait, error) {
+		ws, err := waits.All(ctx, s, waits.Options{})
+		byID := map[string]waits.TaskWait{}
+		for _, w := range ws {
+			byID[w.TaskID] = w
+		}
+		return byID, err
+	}
+	return opts
+}
+
+// wrdModel renders the dashboard of opts at width.
+func wrdModel(t *testing.T, opts Options, width int) *Model {
+	t.Helper()
+	m := New(opts)
 	m.Update(tea.WindowSizeMsg{Width: width, Height: 40})
 	asyncTick(m, clock)
 	return m
 }
 
-func TestTasksPaneShowsWaitingReason(t *testing.T) {
+func TestTasksPaneAndDetailShowWaitOfApprovedTask(t *testing.T) {
 	t.Parallel()
-	m := wrdModel(t, wrdStore(t), 200)
-	lines := dashLines(m)
-	i := dashLineWith(lines, "$0.00", " b ")
-	if i < 0 {
-		t.Fatalf("no row for b:\n%s", screen(m))
+	m := wrdModel(t, wrdOptions(t, wrdStore(t)), 200)
+	const want = "publishes when a lands"
+	if row := tslRow(t, m, "b"); !strings.Contains(row, "verified · "+want) || strings.Contains(row, "g1/a") {
+		t.Errorf("row of b = %q, want verified · %s", row, want)
 	}
-	if row := lines[i]; !strings.Contains(row, "verified · publishes when a lands") ||
-		strings.Contains(row, "g1/a") || strings.Contains(row, "mill sync") {
-		t.Errorf("row of b = %q, want verified · publishes when a lands", row)
+	if row := tslRow(t, m, "a"); strings.Contains(row, "·") {
+		t.Errorf("row of a, not waiting, has a note: %q", row)
 	}
-	j := dashLineWith(lines, "$0.00", " a ")
-	if j < 0 {
-		t.Fatalf("no row for a:\n%s", screen(m))
-	}
-	if strings.Contains(lines[j], "·") {
-		t.Errorf("row of a, not waiting, has a note: %q", lines[j])
+	text := store.Wait{Kind: store.WaitParent, For: store.WaitForLand, Tasks: []string{"g1/a"}}.Text()
+	if out := tslDetail(t, m, "g1/b", 200); strings.Count(out, "waiting: ") != 1 || !strings.Contains(out, "waiting: "+text) {
+		t.Errorf("detail of b, want waiting: %s:\n%s", text, out)
 	}
 }
 
-// wrdFailingStore fails to read the waiting reasons.
-type wrdFailingStore struct{ *store.Store }
-
-func (wrdFailingStore) ApprovalWaitingReasons(context.Context, []string) (map[string]string, error) {
-	return nil, errors.New("disk on fire")
+func TestTasksPaneAndDetailShowDeadWait(t *testing.T) {
+	t.Parallel()
+	s := wrdStore(t)
+	// a waits for b to finish, but b is not running.
+	if err := s.SetWait(context.Background(), "g1/a", store.Wait{Kind: store.WaitTask, Tasks: []string{"g1/b"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := wrdOptions(t, s)
+	// The merge item of the task's PR does not hide that the wait is dead.
+	opts.Needs = func(context.Context) ([]needs.Item, error) {
+		return []needs.Item{{Kind: needs.KindMerge, Info: true, GoalID: "g1", TaskID: "g1/a", What: "waiting: CI running"}}, nil
+	}
+	m := wrdModel(t, opts, 200)
+	if row := tslRow(t, m, "a"); !strings.Contains(row, "· waits for b to finish, but it is no longer running") {
+		t.Errorf("row of a = %q, want the dead wait", row)
+	}
+	if out := tslDetail(t, m, "g1/a", 200); !strings.Contains(out, "waiting: waits for g1/b to finish, but it is no longer running") {
+		t.Errorf("detail of a lacks the dead wait:\n%s", out)
+	}
 }
 
 func TestTasksPaneReportsWaitingReasonReadError(t *testing.T) {
 	t.Parallel()
-	m := wrdModel(t, wrdFailingStore{wrdStore(t)}, 200)
+	opts := dashOptions(t, wrdStore(t))
+	opts.Waits = func(context.Context) (map[string]waits.TaskWait, error) {
+		return nil, errors.New("disk on fire")
+	}
+	m := wrdModel(t, opts, 200)
 	if out := screen(m); !strings.Contains(out, "disk on fire") {
 		t.Errorf("the read error is not shown:\n%s", out)
 	}

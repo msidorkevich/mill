@@ -116,8 +116,10 @@ type goalTask struct {
 	Deps    []string
 	Attempt int     // highest attempt number used (0 if none)
 	Cost    float64 // USD spent by all attempts
-	// Waiting is why the verified, approved task waits in the approval queue; "" if it doesn't.
-	Waiting string
+	// Waiting is the text of what the task waits on (internal/waits); "" if nothing. WaitDead
+	// says nothing will end that wait. rowWaiting says whether it is shown.
+	Waiting  string
+	WaitDead bool
 }
 
 // batteryLine is the battery decision that caps or holds work, as the status line shows it: the

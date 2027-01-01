@@ -24,6 +24,7 @@ import (
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
+	"github.com/msidorkevich/mill/internal/waits"
 	"github.com/msidorkevich/mill/internal/waves"
 )
 
@@ -55,9 +56,6 @@ type Store interface {
 	// PlanRuns lists the planning runs that have not ended, with Live judged.
 	PlanRuns(ctx context.Context) ([]store.PlanRun, error)
 	RecentKeeperActions(ctx context.Context, goal string, limit int) ([]store.KeeperAction, error)
-	// ApprovalWaitingReasons returns why each of the verified, approved tasks ids waits in the
-	// approval queue; ids without a reason are left out.
-	ApprovalWaitingReasons(ctx context.Context, ids []string) (map[string]string, error)
 	// ChangeToken is a cheap token that moves whenever the store changes; each tick reads only
 	// it and does the full read when it moved.
 	ChangeToken(ctx context.Context) (int64, error)
@@ -68,9 +66,11 @@ type Store interface {
 
 // Options build a Model.
 type Options struct {
-	Store    Store
-	Paths    project.Paths
-	Runner   CommandRunner
+	Store  Store
+	Paths  project.Paths
+	Runner CommandRunner
+	// Waits returns what each waiting task waits on, by full task id; nil shows no waits.
+	Waits    func(ctx context.Context) (map[string]waits.TaskWait, error)
 	Now      func() time.Time             // defaults to time.Now
 	Getenv   func(string) string          // defaults to os.Getenv (used by later views)
 	LookPath func(string) (string, error) // defaults to exec.LookPath (used by later views)
@@ -799,28 +799,28 @@ func reusableGoal(g, prev store.Goal, stamp store.GoalTaskStamp, prevStamps map[
 	return ok && prev.Status == g.Status && prev.UpdatedAt.Equal(g.UpdatedAt) && old == stamp
 }
 
-// readWaiting sets the waiting reason of every verified, approved task in tasks. It reads them
-// for all goals, not just the selected one: selecting another goal does not read the store.
+// readWaiting sets the derived wait of every task in tasks from opts.Waits (nil: none). The
+// read covers all goals, not just the selected one: selecting another goal does not read the
+// store.
 func readWaiting(ctx context.Context, opts Options, tasks map[string][]goalTask) error {
-	var ids []string
-	for _, ts := range tasks {
-		for _, t := range ts {
-			if t.Status == store.TaskVerified && t.Approved {
-				ids = append(ids, t.ID)
-			}
-		}
-	}
-	if len(ids) == 0 {
+	if opts.Waits == nil {
 		return nil
 	}
-	reasons, err := opts.Store.ApprovalWaitingReasons(ctx, ids)
+	ws, err := opts.Waits(ctx)
 	if err != nil {
-		return fmt.Errorf("read why approved tasks wait: %w", err)
+		return fmt.Errorf("read what the tasks wait on: %w", err)
+	}
+	text := func(id string) (string, bool) {
+		w, ok := ws[id]
+		if !ok {
+			return "", false
+		}
+		return w.Text(), w.Dead
 	}
 	for id, ts := range tasks {
 		changed := false
 		for _, t := range ts {
-			if t.Waiting != reasons[t.ID] {
+			if why, dead := text(t.ID); t.Waiting != why || t.WaitDead != dead {
 				changed = true
 				break
 			}
@@ -831,7 +831,7 @@ func readWaiting(ctx context.Context, opts Options, tasks map[string][]goalTask)
 		// ts may be shared with the previous snapshot: write into a copy.
 		ts = slices.Clone(ts)
 		for i := range ts {
-			ts[i].Waiting = reasons[ts[i].ID]
+			ts[i].Waiting, ts[i].WaitDead = text(ts[i].ID)
 		}
 		tasks[id] = ts
 	}

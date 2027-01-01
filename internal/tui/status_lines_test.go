@@ -136,21 +136,22 @@ func TestTasksPaneShowsRepublishingOfPublishedTask(t *testing.T) {
 	}
 }
 
-func TestPendingTaskShowsWaitReason(t *testing.T) {
+func TestPendingTaskShowsItsWait(t *testing.T) {
 	t.Parallel()
 	s := wrdStore(t)
-	const reason = "waits for a free worker slot because every one of the configured slots is taken; the-end"
-	if err := s.SetWaitReason(context.Background(), "g1/a", reason); err != nil {
+	wait := store.Wait{Kind: store.WaitSlot, Ref: store.WaitSlotGates, Limit: 2}
+	if err := s.SetWait(context.Background(), "g1/a", wait); err != nil {
 		t.Fatal(err)
 	}
-	m := tslModel(t, s)
-	row := tslRow(t, m, "a")
-	if !strings.Contains(row, "· waits for a free worker slot because every one of the configured slots is taken") || strings.Contains(row, "the-end") {
-		t.Errorf("row = %q, want the short waiting reason", row)
+	m := wrdModel(t, wrdOptions(t, s), 400)
+	text := wait.Text()
+	short, _, _ := strings.Cut(text, ";")
+	if row := tslRow(t, m, "a"); !strings.Contains(row, "· "+short) {
+		t.Errorf("row = %q, want %q", row, short)
 	}
-	// Narrower than the reason: the detail wraps it instead of cutting it.
+	// Narrower than the text: the detail wraps it instead of cutting it.
 	out := strings.Join(strings.Fields(tslDetail(t, m, "g1/a", 30)), " ")
-	if !strings.Contains(out, "waiting: "+reason) {
-		t.Errorf("detail lacks the full reason:\n%s", out)
+	if !strings.Contains(out, "waiting: "+text) {
+		t.Errorf("detail lacks the full wait %q:\n%s", text, out)
 	}
 }

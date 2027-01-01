@@ -22,6 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/tui"
+	"github.com/msidorkevich/mill/internal/waits"
 	"github.com/msidorkevich/mill/internal/waves"
 )
 
@@ -64,6 +65,7 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	opts.ShowClosed = showClosed
 	opts.Needs = tuiNeedsEnv(env, s)
 	opts.Running = tuiRunning(env, s, paths.Root, cfg)
+	opts.Waits = tuiWaits(env, s, paths.Root, cfg)
 	opts.Waves = tuiWaves(env, s, cfg.BaseBranch)
 	opts.Planned = tuiPlanned(env, s, cfg)
 	opts.AutoWatch = func(root string) (bool, error) { return tuiAutoWatch(env, root) }
@@ -177,6 +179,22 @@ func tuiNeedsEnv(env Env, s *store.Store) func(ctx context.Context) ([]needs.Ite
 func tuiRunning(env Env, s *store.Store, root string, cfg config.Config) func(ctx context.Context) ([]nowrun.Row, error) {
 	return func(ctx context.Context) ([]nowrun.Row, error) {
 		return nowrun.Rows(ctx, s, runningOptions(s, root, cfg, env.now))
+	}
+}
+
+// tuiWaits is tui.Options.Waits of `mill tui`: the waits of the shared store s (waits.All) by
+// task id, with the waitOptions of the repository at root, whose config is cfg.
+func tuiWaits(env Env, s *store.Store, root string, cfg config.Config) func(ctx context.Context) (map[string]waits.TaskWait, error) {
+	return func(ctx context.Context) (map[string]waits.TaskWait, error) {
+		ws, err := waits.All(ctx, s, waitOptions(s, root, cfg, env.now))
+		if err != nil {
+			return nil, err
+		}
+		byID := make(map[string]waits.TaskWait, len(ws))
+		for _, w := range ws {
+			byID[w.TaskID] = w
+		}
+		return byID, nil
 	}
 }
 
