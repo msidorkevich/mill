@@ -5350,7 +5350,7 @@ docs task ticks it and moves it into the goal's section.
 
   So in `cli` and `keeper` git is the largest cost (about 40% and 65% of CPU), well ahead of
   migrations (about 10%); `hooks` uses neither much and spends its CPU in shell scripts.
-- [ ] Finding 383: a task is gated on the base it was prepared on, and CI is the first to test it on
+- [x] Finding 383: a task is gated on the base it was prepared on, and CI is the first to test it on
   the current base. g198/pipeline-task-gate-command was prepared on 40d6cc9; #1568 then deleted
   `CommandKeeperGate`, which one of its tests used, and #1572 changed `mill run`'s command
   drain. Its gates passed and CI failed twice (a vet error, then seven end-to-end tests), each
@@ -5358,13 +5358,15 @@ docs task ticks it and moves it into the goal's section.
   hour per miss. Before the gate of an attempt, mill should rebase the task onto its base's
   current tip (as `mill task rebase` does) when the base moved, so the gate tests what CI will
   test. Related: finding 370.
-- [ ] Finding 384: the verifier fails an attempt for any finding, so a working change can loop.
+  Done (g203/docs-converge): Fixed in g203: before its gate, mill moves the task's own commits onto the current tip of its base when that tip moved, so the gate tests what CI will test; a conflict the resolver cannot settle fails the attempt with the conflict as a finding.
+- [x] Finding 384: the verifier fails an attempt for any finding, so a working change can loop.
   g198/pipeline-task-gate-command attempts 9, 10 and 12 passed their gates and were each failed
   for new, smaller points (a test that proves an error path, the order of one check, one missing
   end signal); every round cost an implementer, a gate and a verifier, and two needed budget
   grants. The verifier should mark each finding blocking (an acceptance criterion is not met, a
   bug) or not; only blocking findings fail the attempt, and the others are recorded as follow-ups
   of the goal.
+  Done (g203/docs-converge): Fixed in g203: only blocking findings fail an attempt; the non-blocking ones are recorded as `verifier-follow-up` events, are not sent to the implementer, and `mill goal show` lists them as follow-ups.
 - [ ] Finding 385: a flaky failure on the base branch holds tasks until someone re-runs CI. Master
   at 0c99888 failed `TestMergeLandsAndTaskStartsWhileCIFixerQueued`; the base-red hold kept
   g198/pipeline-task-gate-command from starting, and mill drafted no fix goal. The operator re-ran
@@ -5381,17 +5383,19 @@ docs task ticks it and moves it into the goal's section.
   package ends, so the tab stayed empty for nine minutes; `mill watch` kept showing the gate's
   last line ("make: *** Error 1"). The re-run should have its own label ("re-run of 22 failed
   tests"), stream its output (`-json` or `-v`), and show as its own step in `mill watch`.
-- [ ] Finding 388: a task stacked on a parent that is sent back is blocked, not held.
+- [x] Finding 388: a task stacked on a parent that is sent back is blocked, not held.
   g198/test-shared-gate-once and docs-gate-commands were verified on top of
   pipeline-task-gate-command; when it went back to pending they became `blocked (prepare)`
   with "dependency ... is pending ... run it first", and `mill watch` showed "waiting: the
   operator". Nothing was needed from the operator: the tasks should wait for their parent and
   continue on their own once it is published again.
-- [ ] Finding 389: a grant does not restart a goal that a running `mill run` has given up on. After
+  Done (g203/docs-converge): Fixed in g203: a step that fails while the parent is being redone holds the task, pending, with the wait reason `waiting for <parent> to be published again`; it is not blocked and continues by itself.
+- [x] Finding 389: a grant does not restart a goal that a running `mill run` has given up on. After
   `mill task grant` on g198/pipeline-task-gate-command, the task was pending but the run
   (`mill run`, all goals) printed "Goal g198 is blocked; waiting for the operator: run mill run
   g198 --retry-blocked" and never started it; a restart with `--retry-blocked` did. A grant or
   retry should wake the running scheduler for that goal.
+  Done (g203/docs-converge): Fixed in g203: a grant or retry records a task status event, and the running `mill run` offers the task again, so it runs without a restart or `--retry-blocked`.
 - [ ] Finding 390: macOS runs the whole suite on every push to master, about 40 minutes, and holds
   mill's base state pending or red that long (a slow macOS runner queued ten minutes on top). A
   push to master should run on macOS only the platform-sensitive packages (those with

@@ -922,6 +922,16 @@ expired login is not). Published and landed dependents are left alone.
 
 A dependent task always starts once its parents are verified.
 
+**A child of a parent that is redone.** When a parent is sent back (by `mill review changes`, for
+example) and is being redone, its children are not blocked by it. A pending child of a parent that was
+done before and is not done now records the wait reason `waiting for <parent> to be published again`
+(see [Wait reasons](REFERENCE.md#wait-reasons-wait_reason)) and starts once the parent is done again.
+A step before a child starts, such as its re-preparation or its base check, can also fail while a parent
+or a more distant ancestor is pending or running again. Then the child is not blocked: the child stays
+pending and is held, with the wait reason naming that task. Nothing needs to be done for it: once that
+task is done again, the child's step runs again and the child continues by itself, with no
+`--retry-blocked`.
+
 `owns_policy` ([CONFIG.md](CONFIG.md#scheduling-and-tasks)) sets what happens when an attempt changes files outside the
 task's `owns` (a task with empty `owns` is never restricted):
 
@@ -936,8 +946,10 @@ above) is exempt from the owns refusal under `warn` and `enforce`: it is recorde
 `owns-outside` event, listed under `requested`, and the attempt is not refused for it.
 
 **Gate-required files.** A change outside `owns` that the gate needs (the task's checks or `check_cmd`
-fail without it) is not a send-back when it is the file's only problem. The verifier reports it with
-`gate_required`, and the verdict passes with a note: mill records an `owns-gate-required` event (the
+fail without it) is not a send-back when it is the file's only problem. The verifier either passes it
+or reports it with `gate_required` true and `blocking` false, which makes it a follow-up, recorded in a
+`verifier-follow-up` event. When such a finding is marked blocking instead (or has no mark in a `fail`
+verdict), it still does not fail the attempt by itself: mill records an `owns-gate-required` event (the
 attempt, the files and the findings) and logs `<task> a<n> verdict   note: <files> changed outside
 owns; the gate needs it`. The implementer must keep such a change minimal and explain it in its
 summary, which mill uses as the commit message: name the file and say why the gate needs it. A file
@@ -968,6 +980,16 @@ A leftover is a `-e` file beside a tracked file of the same name (BSD `sed -i -e
 and neither does a new file named in the spec or `owns`. Each file becomes a finding naming it. The
 implementer prompt of a goal task also lists the id and files of the goal's other unfinished tasks
 (dependents included) and says that documentation another task owns is written by that task.
+
+**Rebase before the gate.** Before the gate of an attempt, mill moves the task's own commits onto the
+current tip of its base when that tip has moved, so the gate checks the change together with what is on
+the base now, as CI will. A branch that already holds the tip is left alone, and so is one whose
+dependency is being redone (the scheduler moves it later). The move is recorded in the branch and as a
+`task-rebased` event (see [REFERENCE.md](REFERENCE.md#event-stream-mill-events)). The resolver runs only
+when the move conflicts. A conflict it cannot settle leaves the branch at its old head, does not run the
+gate, and fails the attempt: the conflict becomes a `mill` finding for the implementer, which says what
+conflicts, that the branch was left where it was, and that the task's change must be made compatible with
+what is on its base.
 
 **One gate engine.** Every gate goes through the same engine: the task gate (`mill run`,
 `mill task run`), the merge check, the gates that publishing, `mill sync` and `mill keep` re-run
@@ -1126,8 +1148,11 @@ gate commands that failed on the task's starting point, on its new starting poin
 gate and attempts as usual. When they still fail, the task stays blocked without an attempt, with
 the reason ``gate command(s) `go test ./...` still fail on main at 1a2b3c4d; fix it on main, then
 mill run g1 --retry-blocked``. The same block names the next step when a restack cannot happen, for
-example `dependency g1/a of g1/b is pending, so it cannot be restacked onto main; run it first, then
-mill run g1 --retry-blocked`.
+example when a dependency further back in the stack is itself `blocked` or `failed`: `dependency g1/a
+of g1/c is blocked, so it cannot be restacked onto main; run it first, then mill run g1
+--retry-blocked`. A dependency that is pending or running again does not block the task: the task stays
+pending with the wait reason `waiting for g1/a to be published again`, and the check runs again by
+itself once that dependency is done (see [A child of a parent that is redone](#plans-and-goals)).
 
 **Stacking on a sibling.** A task whose failure is caused by a sibling's work is stacked on that
 sibling instead of failing. Two cases qualify: its gate fails only in tests that a single sibling
@@ -1187,8 +1212,20 @@ listed once, under the newest of them, and a finding the attempt already gets as
 requests is left out. The section asks the implementer to check each change against every caller of a
 function it changes. It is omitted when no earlier attempt had findings.
 
+**Blocking and follow-up findings.** The verifier marks each finding `blocking`: true when an acceptance
+criterion is not met or the change has a bug, false for anything else worth doing later. Only blocking
+findings fail a verdict and an attempt, so a verdict with only non-blocking findings passes. Each
+non-blocking finding is a follow-up of the task. mill records the follow-ups of a verdict in a
+`verifier-follow-up` event, with the attempt that reported them (see [REFERENCE.md](REFERENCE.md#event-stream-mill-events)).
+They are not requests: the implementer does not get them, and they neither block nor fail the task. A
+follow-up that several attempts report is listed once. `mill goal show` lists the goal's follow-ups under
+`Follow-ups (non-blocking verifier findings)`, one line per finding with its task, file and line, and
+`mill goal show --json` gives them as `follow_ups`. Wherever a verdict's findings are printed, such as
+`mill review show`, a follow-up is marked `(non-blocking)`. The pass line of the log says how many there
+are (`a1 verdict   pass with 2 follow-up(s): <summary>`).
+
 **Uncounted attempts.** A failing verdict does not always use up one of the task's `max_attempts`.
-An attempt is not counted when every finding of its verdict is a verifier finding and none of them
+An attempt is not counted when every blocking finding of its verdict is a verifier finding and none of them
 repeats a verifier finding of an earlier attempt. The first failing verdict of a task has no earlier
 findings, so it always counts. Otherwise the repeat rule decides, as `internal/findingrepeat`
 documents it: a finding repeats an earlier one when both come from the verifier, both name the same
@@ -1196,7 +1233,7 @@ file after `filepath.Clean` (or both name no file), and the words of their texts
 words of a text are its letters and digits, lowercased, with the words shorter than 3 characters
 dropped; the texts are similar when the Jaccard index of the two word sets (the size of the
 intersection divided by the size of the union) is at least 0.5. Two empty word sets are similar. Gate,
-mill, ci and operator findings are ignored on both sides. A verdict with any non-verifier finding
+mill, ci and operator findings are ignored on both sides. A verdict with any blocking non-verifier finding
 always counts.
 
 A verdict counts as soon as one of its findings repeats an earlier one, so the task is blocked as
@@ -2156,7 +2193,8 @@ raise the goal budget)`. The first part is `the gate`, `the verifier` or `the ow
 is left out when the last attempt failed otherwise.
 
 **Granting one more attempt.** `mill task grant <goal/task>` gives a task its task budget blocks
-one more attempt of its size and retries it, so you need not edit `[budget.task]`. In the
+one more attempt of its size and retries it, so you need not edit `[budget.task]`. A running `mill run`
+that waits on the goal picks the granted task up, without a restart or `--retry-blocked`. In the
 dashboard, press `b` on the task. A task the goal budget blocks is refused: raise `[budget.goal]`
 instead. See [REFERENCE.md](REFERENCE.md#mill-task-grant).
 
@@ -2328,8 +2366,8 @@ other value fails at load. The default is `"auto"`.
   that stay in the task's scope until the task lands. The implementer and the verifier see them
   under `Requests made after planning` on every attempt, and the verifier fails a change that does
   not address one. Files a request names are exempt from the owns refusal: they are recorded as
-  `owns-outside` notes rather than refused. The verifier findings of the latest failed verdict are
-  also requests made after planning: they appear under `Requests made after planning` in the
+  `owns-outside` notes rather than refused. The blocking verifier findings of the latest failed verdict
+  are also requests made after planning (follow-ups are not): they appear under `Requests made after planning` in the
   implementer and verifier prompts of the next attempt, their files are exempt from the owns
   refusal the same way, and the verifier treats changes and tests that address them as in scope.
   They stop counting once an attempt passes verification.
@@ -2355,7 +2393,9 @@ that the tree "was never gated".
 **Why a task waits.** Each reason a task waits is shown where its status is:
 
 - *A pending task whose dependencies are not done yet* records no reason: it is not ready. The task
-  tree shows `+ waits for <dep>`. A dependency is done when it is verified, published or landed.
+  tree shows `+ waits for <dep>`. A dependency is done when it is verified, published or landed. The
+  exception is a dependency that was done before and is being redone: the task records
+  `waiting for <dep> to be published again`.
 - *A ready pending task that does not start in this poll* records its reason in `wait_reason`, which
   the dashboard, `mill watch` and `mill goal show` show as `waiting: ...`:
   - `waiting: shares <glob> with <task> (running)`: its `owns` globs overlap a running task's.
@@ -2546,9 +2586,13 @@ The run prints `Watching <goals> until it lands (every <interval>); Ctrl-C to st
 they land` for several goals) once a goal has published work, and `Landed: <goal>` when it lands.
 With `watch_after_run` on, a run also stays up while a goal it covers is blocked on the operator. It
 prints once `Goal <goal> is blocked; waiting for the operator: run mill run <goal> --retry-blocked to
-retry.`, then idles (no agent or gate runs) and takes the next retry request for that goal, or a goal
-request, so `mill run <goal> --retry-blocked` from another shell reaches the run that is waiting and the
-retry starts in it. A live run applies the retry requests for its goals for as long as it runs, also
+retry.`, then idles (no agent or gate runs). The waiting run needs no restart and no `--retry-blocked`
+for a retry or a grant of its tasks. After `mill task retry <id>` or `mill task grant <id>`, a plain blocked
+or failed task is back to pending, and the waiting run picks the task up and runs it. A task held for a
+flaky gate, or blocked by a failed publish, keeps its status and is handed to the run as a retry request
+(see **What `mill task retry` does**). The printed line names `--retry-blocked`,
+but that is one way to wake it. `mill run <goal> --retry-blocked` from another shell also reaches the run
+that is waiting, as a retry request, and the retry starts in it. A live run applies the retry requests for its goals for as long as it runs, also
 once every task of a goal is verified, so a request is never left unread. When no covered goal waits
 for the operator any more, the run goes on or exits as described below.
 
@@ -3318,7 +3362,11 @@ The examples show the kind of information each row carries; the pane shows the e
 - a gate slot: the task is waiting for a free gate slot;
 - its budget: a goal or task budget does not cover its next attempt (see the budget limits in
   [CONFIG.md](CONFIG.md#budget));
-- the operator: the task waits for you.
+- a block that clears by itself: what clears it, such as `clears when g1/x lands` or `clears when the
+  API and origin are reachable`. You need to do nothing (see
+  [Wait reasons](REFERENCE.md#wait-reasons-wait_reason));
+- the operator, with the reason of the block (`the operator: <reason>`): shown only when you must act,
+  because nothing else clears the block.
 
 A green draft that waits for a combined check shows that wait on its row. Before this, mill only logged
 the wait.
