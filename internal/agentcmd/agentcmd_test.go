@@ -256,20 +256,22 @@ func TestAgentRunIsInterruptedWhenTheContextEndsDuringTheAttempt(t *testing.T) {
 
 func TestAgentRunJoinsItsCommandOfADeadProcessAndSkipsOtherAttempts(t *testing.T) {
 	t.Parallel()
-	for _, running := range []bool{false, true} {
-		name := "left queued"
-		if running {
-			name = "left running"
-		}
+	// An owner with pid 0 counts as a dead process.
+	dead := store.Claimer{Owner: "0-aa-bb", Command: "run"}
+	agents := store.ClaimFilter{Kinds: []string{store.CommandAgent}}
+	for name, claim := range map[string]func(*store.Store, context.Context) (store.Command, bool, error){
+		"left queued": nil,
+		"left claimed": func(s *store.Store, ctx context.Context) (store.Command, bool, error) {
+			return s.ClaimCommandPending(ctx, dead, testAt, agents)
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			d := setup(t)
 			ctx := context.Background()
 			same := queueInput(t, d, input)
-			if running {
-				// An owner with pid 0 counts as a dead process.
-				_, ok, err := d.Store.ClaimCommand(ctx, store.Claimer{Owner: "0-aa-bb", Command: "run"}, testAt, store.ClaimFilter{Kinds: []string{store.CommandAgent}})
-				if err != nil || !ok {
+			if claim != nil {
+				if _, ok, err := claim(d.Store, ctx); err != nil || !ok {
 					t.Fatalf("claim = %v, %v; want the command", ok, err)
 				}
 			}
@@ -291,6 +293,30 @@ func TestAgentRunJoinsItsCommandOfADeadProcessAndSkipsOtherAttempts(t *testing.T
 			wantEnd(t, command(t, d, same), store.CommandDone, done.Outcome, done.ResultRef)
 		})
 	}
+}
+
+func TestAgentRunQueuesANewCommandWhenADeadProcessHadStartedIts(t *testing.T) {
+	t.Parallel()
+	d := setup(t)
+	ctx := context.Background()
+	old := queueInput(t, d, input)
+	// An owner with pid 0 counts as a dead process.
+	_, ok, err := d.Store.ClaimCommand(ctx, store.Claimer{Owner: "0-aa-bb", Command: "run"}, testAt, store.ClaimFilter{Kinds: []string{store.CommandAgent}})
+	if err != nil || !ok {
+		t.Fatalf("claim = %v, %v; want the command", ok, err)
+	}
+	var id int64
+	if err := Run(ctx, d, input, 0, "", Job{Run: func(context.Context) (End, error) {
+		id = active(t, d).ID
+		return done, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if id == old {
+		t.Fatalf("command %d ran again; want a new command", old)
+	}
+	wantEnd(t, command(t, d, old), store.CommandFailed, Interrupted, "")
+	wantEnd(t, command(t, d, id), store.CommandDone, done.Outcome, done.ResultRef)
 }
 
 func TestAgentRunFailsWhenItsCommandIsSupersededWhileItWaits(t *testing.T) {

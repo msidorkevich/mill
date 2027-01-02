@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -63,13 +62,14 @@ func (p *Pipeline) Resolve(ctx context.Context, taskID string, in prompt.Resolve
 	if model == "" {
 		return AgentOutcome{Attempt: n, Stop: why}, nil
 	}
-	st, err := p.startAttempt(ctx, t, n, runner.RoleResolver, limits, true)
-	if err != nil || st.id == 0 {
+	in.CheckCmd, in.RunsCheck = p.Cfg.CheckCmd, p.Cfg.ImplementerRunsCheck
+	st, ar, err := p.runAttempt(ctx, t, n, runner.RoleResolver, limits, true, func(context.Context) (agentWork, error) {
+		return agentWork{model: model, why: why, prompt: prompt.Resolver(in), schema: prompt.ResolverSchema, tools: ImplementerTools,
+			timeout: p.Cfg.Runner.AttemptTimeout.Duration, dir: dir, logDir: filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))}, nil
+	})
+	if st.id == 0 {
 		return AgentOutcome{Stop: st.stop, BudgetRef: st.budget}, err
 	}
-	logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))
-	in.CheckCmd, in.RunsCheck = p.Cfg.CheckCmd, p.Cfg.ImplementerRunsCheck
-	ar, err := p.agent(ctx, t, st.id, n, runner.RoleResolver, model, why, prompt.Resolver(in), prompt.ResolverSchema, ImplementerTools, limits, p.Cfg.Runner.AttemptTimeout.Duration, dir, logDir)
 	out := AgentOutcome{Attempt: n, Status: string(ar.res.Status), Usage: ar.res.Usage,
 		Stop: ar.stop, RateLimited: ar.rateLimited, ResetsAt: ar.res.ResetsAt}
 	if ar.rateLimited {
@@ -107,7 +107,7 @@ type VerifyStop struct {
 }
 
 // VerifyHead is Verify, whose stop also carries the budget that caused it.
-func (p *Pipeline) VerifyHead(ctx context.Context, taskID string) (_ prompt.VerifierOutput, stop VerifyStop, err error) {
+func (p *Pipeline) VerifyHead(ctx context.Context, taskID string) (prompt.VerifierOutput, VerifyStop, error) {
 	t, err := p.Store.GetTask(ctx, taskID)
 	if err != nil {
 		return prompt.VerifierOutput{}, VerifyStop{}, err
@@ -145,63 +145,58 @@ func (p *Pipeline) VerifyHead(ctx context.Context, taskID string) (_ prompt.Veri
 		}
 	}
 	verModel, verWhy := p.verifierModel(impl)
-	st, err := p.startAttempt(ctx, t, n, runner.RoleVerifier, limits, true)
-	if err != nil || st.id == 0 {
+	st, vr, err := p.runAttempt(ctx, t, n, runner.RoleVerifier, limits, true, func(ctx context.Context) (agentWork, error) {
+		logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))
+
+		diff, err := gitx.Diff(ctx, br.Worktree, startSHA)
+		if err != nil {
+			return agentWork{}, err
+		}
+		stat, err := gitx.DiffStat(ctx, br.Worktree, startSHA)
+		if err != nil {
+			return agentWork{}, err
+		}
+		if err := writeFile(filepath.Join(logDir, "diff.patch"), diff); err != nil {
+			return agentWork{}, err
+		}
+		var outside []string
+		if p.Cfg.OwnsPolicy != "off" {
+			files, err := gitx.ChangedFiles(ctx, br.Worktree, startSHA)
+			if err != nil {
+				return agentWork{}, fmt.Errorf("list changed files of %s: %w", br.Name, err)
+			}
+			owns, err := p.effectiveOwns(ctx, t)
+			if err != nil {
+				return agentWork{}, err
+			}
+			outside = plan.OutsideOwns(owns, files)
+		}
+		g := gate.Result{Reason: "mill runs the gate separately on this head; review the change itself"}
+		sibs, err := p.siblings(ctx, t)
+		if err != nil {
+			return agentWork{}, err
+		}
+		// The head being verified may be newer than the recorded one.
+		br.HeadSHA = head
+		bc, err := p.baseChanges(ctx, t, br, n)
+		if err != nil {
+			return agentWork{}, err
+		}
+		requests, err := ScopeRequests(ctx, p.Store, t.ID)
+		if err != nil {
+			return agentWork{}, err
+		}
+		scopeFiles, err := p.Store.TaskScopeFiles(ctx, t.ID)
+		if err != nil {
+			return agentWork{}, fmt.Errorf("read the scope files of %s for the verifier prompt: %w", t.ID, err)
+		}
+		verPrompt := prompt.Verifier(prompt.VerifierInput{ScopeFiles: scopeFiles, Task: t.Spec, BaseSHA: startSHA, Diff: diff, DiffStat: stat, Gate: g, OutsideOwns: outside, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
+		return agentWork{model: verModel, why: verWhy, prompt: verPrompt, schema: prompt.VerifierSchema, tools: VerifierTools,
+			timeout: p.Cfg.Runner.AttemptTimeout.Duration, dir: br.Worktree, logDir: logDir}, nil
+	})
+	if st.id == 0 {
 		return prompt.VerifierOutput{}, VerifyStop{Reason: st.stop, BudgetRef: st.budget}, err
 	}
-	ran := false
-	defer func() {
-		if !ran {
-			err = errors.Join(err, p.cancelStart(ctx, st.id))
-		}
-	}()
-	logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))
-
-	diff, err := gitx.Diff(ctx, br.Worktree, startSHA)
-	if err != nil {
-		return prompt.VerifierOutput{}, VerifyStop{}, err
-	}
-	stat, err := gitx.DiffStat(ctx, br.Worktree, startSHA)
-	if err != nil {
-		return prompt.VerifierOutput{}, VerifyStop{}, err
-	}
-	if err := writeFile(filepath.Join(logDir, "diff.patch"), diff); err != nil {
-		return prompt.VerifierOutput{}, VerifyStop{}, err
-	}
-	var outside []string
-	if p.Cfg.OwnsPolicy != "off" {
-		files, err := gitx.ChangedFiles(ctx, br.Worktree, startSHA)
-		if err != nil {
-			return prompt.VerifierOutput{}, VerifyStop{}, fmt.Errorf("list changed files of %s: %w", br.Name, err)
-		}
-		owns, err := p.effectiveOwns(ctx, t)
-		if err != nil {
-			return prompt.VerifierOutput{}, VerifyStop{}, err
-		}
-		outside = plan.OutsideOwns(owns, files)
-	}
-	g := gate.Result{Reason: "mill runs the gate separately on this head; review the change itself"}
-	sibs, err := p.siblings(ctx, t)
-	if err != nil {
-		return prompt.VerifierOutput{}, VerifyStop{}, err
-	}
-	// The head being verified may be newer than the recorded one.
-	br.HeadSHA = head
-	bc, err := p.baseChanges(ctx, t, br, n)
-	if err != nil {
-		return prompt.VerifierOutput{}, VerifyStop{}, err
-	}
-	requests, err := ScopeRequests(ctx, p.Store, t.ID)
-	if err != nil {
-		return prompt.VerifierOutput{}, VerifyStop{}, err
-	}
-	scopeFiles, err := p.Store.TaskScopeFiles(ctx, t.ID)
-	if err != nil {
-		return prompt.VerifierOutput{}, VerifyStop{}, fmt.Errorf("read the scope files of %s for the verifier prompt: %w", t.ID, err)
-	}
-	verPrompt := prompt.Verifier(prompt.VerifierInput{ScopeFiles: scopeFiles, Task: t.Spec, BaseSHA: startSHA, Diff: diff, DiffStat: stat, Gate: g, OutsideOwns: outside, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
-	ran = true
-	vr, err := p.agent(ctx, t, st.id, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, limits, p.Cfg.Runner.AttemptTimeout.Duration, br.Worktree, logDir)
 	if err != nil {
 		return prompt.VerifierOutput{}, VerifyStop{}, err
 	}

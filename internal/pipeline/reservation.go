@@ -35,7 +35,7 @@ func (p *Pipeline) reserve(role runner.Role, size string) (need budget.Limits, w
 	return p.Cfg.AttemptBudget(size), "another attempt", "an attempt"
 }
 
-// agentStart is how startAttempt ended.
+// agentStart is how startAttempt ended, or how runAttempt started the agent.
 type agentStart struct {
 	id     int64  // the running attempt; 0 when the agent must not run
 	stop   string // why the agent must not run: the budget, "interrupted" or an expired login
@@ -52,12 +52,7 @@ type agentStart struct {
 // gets the phase and reason of t back after the wait; otherwise the caller sets them.
 // The caller passes the attempt to agent, or ends it with cancelStart.
 func (p *Pipeline) startAttempt(ctx context.Context, t store.Task, n int, role runner.Role, limits budget.Limits, restore bool) (st agentStart, err error) {
-	origin, _ := attemptOrigin(ctx)
-	need, _, _ := p.reserve(role, t.Size)
-	b := store.BudgetStart{
-		TaskID: t.ID, N: n, Role: string(role), Origin: origin, Limits: limits, Need: need,
-		Task: p.Cfg.Budget.Task, Goal: p.Cfg.Budget.Goal, Count: p.Cfg.Budget.Count,
-	}
+	b := p.budgetStart(ctx, t, n, role, limits)
 	defer func() {
 		if restore && st.waited {
 			err = errors.Join(err, p.endBudgetWait(context.WithoutCancel(ctx), t))
@@ -95,15 +90,34 @@ func (p *Pipeline) startAttempt(ctx context.Context, t store.Task, n int, role r
 			st.id = d.AttemptID
 			return st, nil
 		}
-		if st.stop, err = p.budgetBlockReason(ctx, t, role, d); err != nil {
-			return st, err
-		}
-		st.budget = t.ID
-		if d.Goal != "" {
-			st.budget = d.Goal
-		}
-		return st, nil
+		err = p.blockStart(ctx, t, role, d, &st)
+		return st, err
 	}
+}
+
+// budgetStart is what the budgets are asked before the agent of attempt n of t, which runs
+// role under limits, starts.
+func (p *Pipeline) budgetStart(ctx context.Context, t store.Task, n int, role runner.Role, limits budget.Limits) store.BudgetStart {
+	origin, _ := attemptOrigin(ctx)
+	need, _, _ := p.reserve(role, t.Size)
+	return store.BudgetStart{
+		TaskID: t.ID, N: n, Role: string(role), Origin: origin, Limits: limits, Need: need,
+		Task: p.Cfg.Budget.Task, Goal: p.Cfg.Budget.Goal, Count: p.Cfg.Budget.Count,
+	}
+}
+
+// blockStart records in st why the exhausted budget of d stops t before an agent of role, and
+// whose budget it is.
+func (p *Pipeline) blockStart(ctx context.Context, t store.Task, role runner.Role, d store.BudgetDecision, st *agentStart) error {
+	reason, err := p.budgetBlockReason(ctx, t, role, d)
+	if err != nil {
+		return err
+	}
+	st.stop, st.budget = reason, t.ID
+	if d.Goal != "" {
+		st.budget = d.Goal
+	}
+	return nil
 }
 
 // cancelStart ends an attempt whose agent never ran, so it neither stays running nor
