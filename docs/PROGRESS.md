@@ -5534,6 +5534,38 @@ docs task ticks it and moves it into the goal's section.
   (#1639), and the fix cost a CI run and an attempt. The combined check had not covered the pair,
   since the task was blocked when the sibling was checked. A restack onto new commits in the
   task's packages should run the scoped local gate.
+- [ ] Finding 404: a task blocks when a test it breaks is in a file it does not own. Three times
+  (`g208/running-now-groups`, `g212/store-agent-restart`, `g212/pipeline-run-command`) a task
+  changed a behaviour that a test in another task's file asserts; the file's owner had landed,
+  or was pending and depended on the task. The agent named the exact test edit, checked it
+  outside the repo, and stopped, and mill blocked the task after two gates failed the same way
+  until the operator widened its owns. The implementer's output should list the files it needs,
+  and mill should add them to the task's owns when no task running in parallel owns them (no
+  owner, a landed owner, or a pending owner that depends on this task); it blocks only when a
+  parallel running task owns one. The planner should give the tests of a behaviour to the task
+  that first changes it.
+- [ ] Finding 405: `mill task retry` says that the running run picks the task up when it will
+  not. On 2027-01-02 the run's goal scheduler for g212 had ended once every remaining task was
+  blocked ("Next: `mill run g212 --retry-blocked`"), and the run only watched PRs. The two retried
+  tasks stayed `pending` until the run was restarted. A retry or `mill task edit` should wake the
+  goal's scheduler, or the run should keep a goal scheduled while any of its tasks is blocked.
+- [ ] Finding 406: a docs task with no dependencies publishes before the code it documents.
+  `g211/docs-autonomy-gaps` (#1645) had no `depends_on`, published first and ticked findings 379,
+  398, 401 and 402 as fixed while none of their code had landed; with no dependency it had no
+  `mill/merge-order` status either, and it was merged first. The planner should make a goal's
+  docs task depend on the tasks it documents.
+- [ ] Finding 407: a published PR waits for a combined check with branches that are not
+  published. On 2027-01-02 #1654 (`g213/fix-flaky-test`, a test-only fix of a flaky test) was
+  green at 09:20 and stayed a draft for more than 30 minutes: it waited for a combined check with
+  `g211/plan-commands-test-warning` and two g212 tasks that were only verified, and the check's
+  probes took about 10 minutes each. Meanwhile `g211/github-hook-cancelled-run` was blocked until
+  #1654 landed. A combined check should hold a published PR only for other published branches,
+  and a flaky-test fix that another task waits for should go first.
+- [ ] Finding 408: `ci-green` looks final when it is not. The tree shows a green PR that mill
+  still holds as a draft (combined check, merge order, parent not landed), and hides what it
+  waits on, because waits are shown only for pending and approved verified tasks. GR5 now adds
+  the `mergeable` status for a PR the keeper marked ready, and UI4 shows the PR number and the
+  wait of a `ci-green` task.
 
 ### Later
 
