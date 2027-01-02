@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/agentcmd"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/keeper"
@@ -184,7 +185,7 @@ func TestRunCIPollMarksGreenPRReadyWhileCombinedCheckIsBlocked(t *testing.T) {
 	// blocks there on the barrier.
 	paths := project.PathsAt(e.root)
 	step := &runKeeperStep{env: e.env, s: e.s, cfg: e.cfg, paths: paths, claimer: store.NewClaimer("run-sync")}
-	if err := step.start(scheduler.NewAgentSlots(e.cfg.MaxParallel)); err != nil {
+	if err := step.start(scheduler.NewAgentSlots(e.cfg.MaxParallel), agentcmd.NewDesk()); err != nil {
 		t.Fatal(err)
 	}
 	// The combined check's probe is a queued gate command, run as `mill run` runs it.

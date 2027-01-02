@@ -14,7 +14,6 @@ import (
 	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/keeper"
-	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -165,9 +164,8 @@ func TestKeepWatchLeavesGateCommandQueued(t *testing.T) {
 	env := Env{Stdout: &out, Stderr: &out}
 	w := &runCommand{env: env, who: "keep", s: s, claimer: keeperWorkClaimer("keep"), now: time.Now,
 		opts: func() keeper.Options { return keeper.Options{} }}
-	slots := scheduler.NewAgentSlots(2)
 	for i := 0; i < 2; i++ {
-		if _, err := drainOne(context.Background(), env, s, w, slots); err != nil {
+		if _, err := drainOne(context.Background(), env, s, w); err != nil {
 			t.Fatalf("drainOne: %v\n%s", err, out.String())
 		}
 	}
