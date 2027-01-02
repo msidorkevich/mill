@@ -94,14 +94,14 @@ func absPath(env Env, p string) string {
 }
 
 // planToolchain is the plan warning rules of cfg (covering_checks, broad_checks, narrow_check
-// and forge_workflow_push).
-func planToolchain(cfg config.Config) plan.Toolchain {
+// and forge_workflow_push) for the repository at root, whose test files the warnings read.
+func planToolchain(root string, cfg config.Config) plan.Toolchain {
 	return plan.Toolchain{Covering: cfg.CoveringChecks, Broad: cfg.BroadChecks, NarrowCheck: cfg.NarrowCheck,
-		WorkflowPush: cfg.ForgeWorkflowPush}
+		WorkflowPush: cfg.ForgeWorkflowPush, Root: root}
 }
 
-func printWarnings(env Env, p plan.Plan, cfg config.Config) {
-	for _, w := range p.WarningsFor(cfg.CheckCmd, planToolchain(cfg)) {
+func printWarnings(env Env, p plan.Plan, cfg config.Config, root string) {
+	for _, w := range p.WarningsFor(cfg.CheckCmd, planToolchain(root, cfg)) {
 		fmt.Fprintf(env.Stdout, "warning: %s\n", w)
 	}
 }
@@ -141,7 +141,7 @@ func runPlanCreate(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintln(env.Stderr, "Fix the problems and run `mill plan --file` again. No goal was created.")
 		return ExitError
 	}
-	_, cfg, s, err := openProject(ctx, env)
+	paths, cfg, s, err := openProject(ctx, env)
 	if err != nil {
 		return fail(err)
 	}
@@ -150,7 +150,7 @@ func runPlanCreate(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	printDraftGoal(env, g, p, cfg)
+	printDraftGoal(env, g, p, cfg, paths.Root)
 	return ExitOK
 }
 
@@ -163,10 +163,10 @@ func createDraftGoal(ctx context.Context, s *store.Store, p plan.Plan) (store.Go
 	return s.CreateGoal(ctx, p.Goal, raw)
 }
 
-func printDraftGoal(env Env, g store.Goal, p plan.Plan, cfg config.Config) {
+func printDraftGoal(env Env, g store.Goal, p plan.Plan, cfg config.Config, root string) {
 	fmt.Fprintf(env.Stdout, "Created goal %s (draft): %s\n", g.ID, p.Goal)
 	fmt.Fprintf(env.Stdout, "%d tasks\n", len(p.Tasks))
-	printWarnings(env, p, cfg)
+	printWarnings(env, p, cfg, root)
 	fmt.Fprintf(env.Stdout, "\nNext: review with `mill plan show %s`, then `mill plan approve %s`.\n", g.ID, g.ID)
 }
 
@@ -249,7 +249,7 @@ func planGoal(ctx context.Context, env Env, paths project.Paths, cfg config.Conf
 	fmt.Fprintf(env.Stdout, "Planning (model %s, %s, logs in %s)...\n", model, modelWhy, logDir)
 	res, err := planner.Generate(ctx, planner.Options{
 		Runner: r, Goal: goal, Root: paths.Root, CheckCmd: cfg.CheckCmd, NarrowCheck: cfg.NarrowCheck,
-		PlanRules: planToolchain(cfg),
+		PlanRules: planToolchain(paths.Root, cfg),
 		Model:     model, Budget: cfg.AttemptBudget("M"), Count: cfg.Budget.Count,
 		LogDir: logDir, ProtectedPaths: []string{paths.MillDir}, Env: host.AllowEnv(os.Environ(), allow),
 		TmpDir:  filepath.Join(cfg.Worktrees(paths.Root, p.Home), ".tmp", "plan-"+filepath.Base(logDir)),
@@ -291,7 +291,7 @@ func planGoal(ctx context.Context, env Env, paths project.Paths, cfg config.Conf
 			fmt.Fprintf(env.Stdout, "  - %s\n", pr)
 		}
 	}
-	printDraftGoal(env, g, res.Plan, cfg)
+	printDraftGoal(env, g, res.Plan, cfg, paths.Root)
 	fmt.Fprintf(env.Stdout, "%s\n", strings.ToUpper(cost[:1])+cost[1:])
 	return ExitOK, g.ID
 }
@@ -380,7 +380,7 @@ func runPlanShow(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill plan show: %v\n", err)
 		return ExitError
 	}
-	_, cfg, s, err := openProject(ctx, env)
+	paths, cfg, s, err := openProject(ctx, env)
 	if err != nil {
 		return fail(err)
 	}
@@ -436,7 +436,7 @@ func runPlanShow(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	warnings := p.WarningsFor(cfg.CheckCmd, planToolchain(cfg))
+	warnings := p.WarningsFor(cfg.CheckCmd, planToolchain(paths.Root, cfg))
 	if warnings == nil {
 		warnings = []string{}
 	}
@@ -672,7 +672,7 @@ func runPlanEdit(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill plan edit: %v\n", err)
 		return ExitError
 	}
-	_, cfg, s, err := openProject(ctx, env)
+	paths, cfg, s, err := openProject(ctx, env)
 	if err != nil {
 		return fail(err)
 	}
@@ -729,7 +729,7 @@ func runPlanEdit(ctx context.Context, env Env, args []string) int {
 		os.Remove(path)
 	}
 	fmt.Fprintf(env.Stdout, "Updated plan of %s (%d tasks)\n", id, len(p.Tasks))
-	printWarnings(env, p, cfg)
+	printWarnings(env, p, cfg, paths.Root)
 	fmt.Fprintf(env.Stdout, "\nNext: `mill plan show %s`, then `mill plan approve %s`.\n", id, id)
 	return ExitOK
 }
@@ -767,7 +767,7 @@ func runPlanApprove(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	fmt.Fprintf(env.Stdout, "Approved %s: %d tasks created\n", id, len(p.Tasks))
-	printWarnings(env, p, cfg)
+	printWarnings(env, p, cfg, paths.Root)
 	return startRunAfterApprove(env, paths, id)
 }
 

@@ -53,7 +53,7 @@ func runGoalAddTask(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	added, err := s.AddGoalTask(ctx, goalID, spec, cfg.CheckCmd, planToolchain(cfg))
+	added, err := s.AddGoalTask(ctx, goalID, spec, cfg.CheckCmd, planToolchain(paths.Root, cfg))
 	if err != nil {
 		return fail(err)
 	}
