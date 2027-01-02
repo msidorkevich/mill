@@ -23,9 +23,10 @@ var ImplementerSchema = json.RawMessage(`{
   "properties": {
     "summary": {"type": "string", "description": "What you changed and why, in a few sentences."},
     "files_changed": {"type": "array", "items": {"type": "string"}},
-    "notes": {"type": "string", "description": "Anything the reviewer should know: assumptions, follow-ups, open questions."}
+    "notes": {"type": "string", "description": "Anything the reviewer should know: assumptions, follow-ups, open questions."},
+    "needs_decision": {"type": "boolean", "description": "True only when the task cannot go on without a decision of the operator, such as files outside the task's owns or contradicting requirements; the summary then says what has to be decided."}
   },
-  "required": ["summary", "files_changed", "notes"],
+  "required": ["summary", "files_changed", "notes", "needs_decision"],
   "additionalProperties": false
 }`)
 
@@ -60,6 +61,8 @@ type ImplementerOutput struct {
 	Summary      string   `json:"summary"`
 	FilesChanged []string `json:"files_changed"`
 	Notes        string   `json:"notes"`
+	// NeedsDecision says the task cannot go on without a decision of the operator.
+	NeedsDecision bool `json:"needs_decision"`
 }
 
 // Finding is one problem to fix in the next attempt.
@@ -275,7 +278,8 @@ func Implementer(in ImplementerInput) string {
 	}
 	b.WriteString("and explain it in your summary, which mill uses as the commit message: name the file and say why the gate needs it.\n- For long investigations, first state the cause you found and the fix you plan in a short message, before running long test runs.\n")
 	b.WriteString(processRules)
-	b.WriteString(`- When you are done, give your final answer as the structured output: summary, files_changed, notes.
+	b.WriteString(`- When you are done, give your final answer as the structured output: summary, files_changed, notes, needs_decision.
+- Set needs_decision to true only when the task cannot go on without a decision of the operator, such as files outside the task's owns or contradicting requirements; the summary then says what has to be decided.
 `)
 	return b.String()
 }

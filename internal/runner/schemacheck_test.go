@@ -35,7 +35,7 @@ func TestValidateJSONAcceptsMillOutputSchemas(t *testing.T) {
 		doc    string
 	}{
 		{"plan", planner.PlanSchema, validPlan},
-		{"implementer", prompt.ImplementerSchema, `{"summary": "did it", "files_changed": ["a.go"], "notes": ""}`},
+		{"implementer", prompt.ImplementerSchema, `{"summary": "did it", "files_changed": ["a.go"], "notes": "", "needs_decision": false}`},
 		{"verifier pass", prompt.VerifierSchema, `{"verdict": "pass", "summary": "ok", "findings": []}`},
 		{"verifier findings", prompt.VerifierSchema, `{"verdict": "fail", "summary": "bad", "findings": [{"file": "a.go", "line": 3, "issue": "bug", "blocking": true}]}`},
 		{"resolver", prompt.ResolverSchema, `{"summary": "merged", "resolved": ["a.go"]}`},

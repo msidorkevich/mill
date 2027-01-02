@@ -178,7 +178,7 @@ func codexWireFakeCodex(t *testing.T, argsFile string) string {
 	t.Helper()
 	stream := `{"type":"thread.started","thread_id":"t1"}
 {"type":"turn.started"}
-{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"{\"summary\":\"appended world\",\"files_changed\":[\"a.txt\"],\"notes\":\"\"}"}}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"{\"summary\":\"appended world\",\"files_changed\":[\"a.txt\"],\"notes\":\"\",\"needs_decision\":false}"}}
 {"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":100}}
 `
 	dir := t.TempDir()
