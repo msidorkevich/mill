@@ -212,13 +212,20 @@ func renderWatch(ctx context.Context, w io.Writer, paths project.Paths, cfg conf
 	// The table shows the claim of a task it lists through the task's move phase.
 	rows = nowrun.Filter(rows, func(r nowrun.Row) bool { return r.Kind != nowrun.KindOperation || !inTable[r.TaskID] })
 	var lines []string
+	// A command of a task takes the place of its claim's row, and until the command's attempt
+	// is recorded the table does not list the task either: the command's line shows the phase.
+	shown := map[string]bool{}
 	for _, r := range rows {
-		if r.Kind == nowrun.KindOperation {
-			if c, ok := claims[r.TaskID]; ok && c.MovePhase != "" {
-				r.State = moveDetail(c)
-			}
+		c, moving := moves[r.TaskID]
+		if moving && r.Kind == nowrun.KindOperation {
+			r.State = moveDetail(c)
 		}
-		lines = append(lines, nowrun.Line(r, now))
+		line := nowrun.Line(r, now)
+		if moving && !inTable[r.TaskID] && !shown[r.TaskID] && (r.Kind == nowrun.KindCommand || r.Kind == nowrun.KindAgent) {
+			line += "  now: " + moveDetail(c)
+			shown[r.TaskID] = true
+		}
+		lines = append(lines, line)
 	}
 	if len(lines) == 0 && len(running) == 0 && len(stages) == 0 {
 		fmt.Fprintln(w, "nothing running")

@@ -1769,7 +1769,8 @@ ends, whatever its outcome. The phases, as printed:
 - `verifying after rebase`: the verifier checks the moved or resolved task.
 - `re-publishing`: the task is published again on its review branch.
 
-They are shown by `mill watch` (the claim's step of the task row), by `mill needs` (the informational
+They are shown by `mill watch` (the claim's step of the task row; while a command of the task stands
+in its place and the table does not list the task yet, `now: <phase>` on that command's line), by `mill needs` (the informational
 `moving` item, see below), by `mill goal show` (the task's row), and by the dashboard (the task's current
 step, `now: <phase>` in the detail pane, and the agents pane).
 
