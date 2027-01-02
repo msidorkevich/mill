@@ -1,7 +1,7 @@
 #!/bin/sh
 # Example mill hook (on_publish / on_update / status): opens or updates the GitHub pull request
 # for a task's review branch, reports the CI state of its head commit, marks the PR ready for
-# review, flags its stale base, re-runs its failed CI, or answers the forge queries pr-state,
+# review, flags its stale base, re-runs its failed or cancelled CI, or answers the forge queries pr-state,
 # pr-list and pr-comments.
 # POSIX sh; needs only git, curl and jq.
 #
@@ -35,10 +35,18 @@
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html_url,
 #    "draft": PR isDraft, "mergeable": "mergeable|conflicting|unknown",
 #    "checks": [{"name", "url", "state", "summary" (failures only), "log" (failing log lines)}]}
-# A check whose newest run is cancelled stays pending. When an annotation of that run (GET
+# A check whose newest run is cancelled stays pending (unless replaced, see below). When an annotation of that run (GET
 # /repos/<repo>/check-runs/<id>/annotations) says "not acquired by Runner", the check also has
 # "cancelled": "no-runner" (no runner picked the job up); every other cancelled run, such as one
 # cancelled by a newer push or a concurrency group, has no "cancelled" field.
+# On status (not base-status, not a ci_probe document) a completed, cancelled workflow run of
+# head_sha with a cancelled check run (matched by check_suite_id or details_url
+# .../actions/runs/<run>/) and no "not acquired by Runner" annotation is reported as one pending
+# check per workflow, whether or not it is superseded or unexpanded: "name" is the workflow path
+# (else its name), "url" the run's html_url. The cancelled job checks of those runs are left out.
+# That check has "cancelled": "run" only when every listed workflow run of head_sha is completed
+# (re-running could cancel an active run through a concurrency group). The following rule
+# applies to the other cancelled check runs.
 # A cancelled run without that annotation is left out of "checks" and "state" when its check suite
 # belongs to a superseded workflow run (a newer run, by created_at then id, of the same workflow_id
 # is listed by GET /repos/<repo>/actions/runs?head_sha=<sha>; runs matched by check_suite_id), or
@@ -85,7 +93,8 @@
 # re-publish") on head_sha and prints nothing; a refused status only warns, as on update.
 # On rerun it lists the GitHub Actions workflow runs of head_sha and asks GitHub to re-run the
 # failed jobs (POST .../actions/runs/<run>/rerun-failed-jobs) of each run whose conclusion is
-# failure or cancelled, then prints the html_url of the open PR from review_branch (nothing when
+# failure and the whole run (POST .../actions/runs/<run>/rerun) of each whose conclusion is
+# cancelled, then prints the html_url of the open PR from review_branch (nothing when
 # there is none). Having neither a failed nor a cancelled run of head_sha is an error; a 403
 # fails with "re-running CI failed: give the token Actions: Read and write on <repo>".
 # On pr-state it prints the newest PR (any state) from the query's branch as one mill/pr-state@1
@@ -207,6 +216,19 @@ EOF
 	2??) return 0 ;;
 	*) return 1 ;;
 	esac
+}
+
+# no_runner CHECK_RUN_ID: prints true when an annotation of the check run says no runner picked
+# its job up, else false; each check run is read once.
+no_runner() {
+	if [ ! -f "$tmp/no-runner-$1" ]; then
+		annotations=$(api_call GET "/repos/$repo/check-runs/$1/annotations?per_page=100") || exit 1
+		answer=$(printf '%s' "$annotations" | jq -r 'if type != "array" then error("not a list") else . end
+			| any(.[]; (.message // "") | contains("not acquired by Runner"))') ||
+			die "unexpected response reading the annotations of check run $1"
+		printf '%s\n' "$answer" >"$tmp/no-runner-$1"
+	fi
+	cat "$tmp/no-runner-$1"
 }
 
 urlencode() {
@@ -510,6 +532,33 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 	elif [ "$ci_probe" != true ] && [ -n "$branch" ]; then
 		pr_url=$(find_pr_url "$branch")
 	fi
+	# The cancelled workflow runs of a PR head that can be re-run: those with a cancelled check
+	# run, none of which was left without a runner. Each is {id, path, url, created, checks}.
+	rerunnable="[]"
+	if [ "$event" = status ] && [ "$ci_probe" != true ]; then
+		rerunnable=$(printf '%s' "$wfruns" | jq -c --argjson runs "$runs" '
+			[(.workflow_runs // [])[]
+				| select(.status == "completed" and .conclusion == "cancelled")
+				| . as $w
+				| {id: $w.id, path: ($w.path // $w.name // "workflow"), url: ($w.html_url // ""),
+				   created: ($w.created_at // ""),
+				   checks: [($runs.check_runs // [])[]
+					| select(.status == "completed" and .conclusion == "cancelled" and .id != null)
+					| select(((.check_suite.id // null) != null and .check_suite.id == $w.check_suite_id)
+						or ((.details_url // "") | contains("/actions/runs/\($w.id)/")))
+					| .id]}
+				| select(.checks | length > 0)]') ||
+			die "unexpected response listing the workflow runs of $head_sha"
+		printf '%s' "$rerunnable" | jq -r '.[] | .id as $run | .checks[] | "\($run) \(.)"' >"$tmp/rerunnable" ||
+			die "cannot list the cancelled check runs of $head_sha"
+		while read -r run_id cid; do
+			answer=$(no_runner "$cid") || exit 1
+			if [ "$answer" = true ]; then
+				rerunnable=$(printf '%s' "$rerunnable" | jq -c --argjson id "$run_id" 'map(select(.id != $id))') ||
+					die "cannot list the cancelled workflow runs of $head_sha"
+			fi
+		done <"$tmp/rerunnable"
+	fi
 	# The forge's own view of the open PR: its draft flag and whether it merges cleanly.
 	pr_draft=""
 	pr_mergeable=""
@@ -529,7 +578,7 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 			| if . == "MERGEABLE" then "mergeable" elif . == "CONFLICTING" then "conflicting" else "unknown" end') ||
 			die "unexpected response reading pull request #$number"
 	fi
-	jq -n --argjson statuses "$statuses" --argjson runs "$runs" --argjson wfruns "$wfruns" --argjson wf "$wf_failed" --argjson skip "$skip_runs" --arg url "$pr_url" --arg probe "$ci_probe" \
+	jq -n --argjson statuses "$statuses" --argjson runs "$runs" --argjson wfruns "$wfruns" --argjson wf "$wf_failed" --argjson skip "$skip_runs" --argjson rerunnable "$rerunnable" --arg url "$pr_url" --arg probe "$ci_probe" \
 		--arg draft "$pr_draft" --arg mergeable "$pr_mergeable" '
 		# cut: s cut to at most n bytes of UTF-8, on a character boundary.
 		def cut($n):
@@ -574,6 +623,8 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 			| $entries[] | . as $e
 			| select(all($entries[]; .value.name != $e.value.name or (newest_key <= ($e | newest_key))))
 			| .value
+			# A cancelled job of a re-runnable run: its run is listed once, below.
+			| select(.id as $id | .conclusion != "cancelled" or all($rerunnable[].checks[]; . != $id))
 			| run_state as $s
 			| {name: .name, url: (.html_url // ""), state: $s}
 			# A cancelled run: its id, to read its annotations below.
@@ -587,6 +638,11 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 				([(.details_url // "") | capture("/actions/runs/[0-9]+/job/(?<job>[0-9]+)")][0].job // null) as $job
 				| if $job != null then {_job: $job} else {} end
 			  else {} end)]
+		 # One check per workflow of a re-runnable run, for its newest such run. It is marked only
+		 # when no run of the head is active: a re-run could cancel that one (concurrency group).
+		 + [$rerunnable | group_by(.path)[] | max_by([.created, .id])
+			| {name: .path, url: .url, state: "pending"}
+			+ (if all(($wfruns.workflow_runs // [])[]; .status == "completed") then {cancelled: "run"} else {} end)]
 		 + [$wf[] | (.path // .name // "workflow") as $p
 			| {name: $p, url: (.html_url // ""), state: "failure",
 			   summary: "the workflow run failed without any job: \($p) likely has a workflow file issue (invalid YAML or workflow syntax); run actionlint on it"}]
@@ -607,16 +663,12 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 	# names, else its last 60 lines, cut to 4096 bytes on a line boundary. A log that cannot be
 	# fetched is left out with a warning.
 	# A cancelled check whose annotation says no runner picked its job up gets "cancelled":
-	# "no-runner"; any other cancelled check (a newer push, a concurrency group) gets no field.
+	# "no-runner"; any other cancelled job check (a newer push, a concurrency group) gets no field.
 	jq -r '.checks | to_entries[] | select(.value._cid != null) | "\(.key) \(.value._cid)"' \
 		"$tmp/status.json" >"$tmp/cancelled" || die "cannot list the cancelled check runs of $head_sha"
 	while read -r index cid; do
-		annotations=$(api_call GET "/repos/$repo/check-runs/$cid/annotations?per_page=100") ||
-			exit 1
-		no_runner=$(printf '%s' "$annotations" | jq -r 'if type != "array" then error("not a list") else . end
-			| any(.[]; (.message // "") | contains("not acquired by Runner"))') ||
-			die "unexpected response reading the annotations of check run $cid"
-		if [ "$no_runner" = true ]; then
+		answer=$(no_runner "$cid") || exit 1
+		if [ "$answer" = true ]; then
 			jq --argjson i "$index" '.checks[$i].cancelled = "no-runner"' "$tmp/status.json" >"$tmp/status.next" ||
 				die "cannot update the status document"
 			mv "$tmp/status.next" "$tmp/status.json" || die "cannot update the status document"
@@ -797,19 +849,27 @@ if [ "$event" = rerun ]; then
 		;;
 	esac
 	jq -r --arg sha "$head_sha" '(.workflow_runs // [])[]
-		| select(.head_sha == $sha and (.conclusion == "failure" or .conclusion == "cancelled")) | .id' "$out" >"$tmp/failed_runs" ||
+		| select(.head_sha == $sha and (.conclusion == "failure" or .conclusion == "cancelled"))
+		| "\(.id) \(.conclusion)"' "$out" >"$tmp/failed_runs" ||
 		die "unexpected response listing the workflow runs of $head_sha"
 	[ -s "$tmp/failed_runs" ] ||
 		die "no failed or cancelled workflow run for $head_sha in $repo: nothing to re-run; wait for CI to finish or check its runs on GitHub"
-	while read -r run_id; do
-		api_request POST "/repos/$repo/actions/runs/$run_id/rerun-failed-jobs"
+	while read -r run_id conclusion; do
+		# A cancelled run is re-run whole: its jobs may not have failed, or not even been expanded.
+		action=rerun-failed-jobs
+		what="the failed jobs of workflow run $run_id"
+		if [ "$conclusion" = cancelled ]; then
+			action=rerun
+			what="cancelled workflow run $run_id"
+		fi
+		api_request POST "/repos/$repo/actions/runs/$run_id/$action"
 		case $status in
 		2??) ;;
 		403) die "re-running CI failed: give the token Actions: Read and write on $repo" ;;
 		*)
 			msg=$(jq -r '.message // empty' "$out" 2>/dev/null) || msg=""
 			[ -n "$msg" ] || msg=$(cat "$out")
-			die "re-running the failed jobs of workflow run $run_id failed: POST $url: HTTP $status: $msg"
+			die "re-running $what failed: POST $url: HTTP $status: $msg"
 			;;
 		esac
 	done <"$tmp/failed_runs"
