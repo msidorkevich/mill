@@ -9,7 +9,7 @@ import (
 )
 
 // tnpCIStatuses are the statuses of a published review whose CI has reported.
-var tnpCIStatuses = []string{store.TaskCIGreen, store.TaskCIRed}
+var tnpCIStatuses = []string{store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable}
 
 func TestReviewKeysActOnCIPublishedStatuses(t *testing.T) {
 	t.Parallel()

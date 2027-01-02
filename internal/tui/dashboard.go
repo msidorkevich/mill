@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/planview"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/prurl"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/waits"
 )
@@ -122,7 +123,7 @@ func (p *tasksPane) set(snap snapshot, goal string) {
 	for _, t := range snap.Tasks[goal] {
 		p.tasks[t.ID] = t
 		_, l := store.SplitTaskID(t.ID)
-		gr.Nodes = append(gr.Nodes, graph.Node{ID: t.ID, Label: l, Status: t.Status, Phase: waits.GatePhase(t.Phase, p.gates[t.ID])})
+		gr.Nodes = append(gr.Nodes, graph.Node{ID: t.ID, Label: l, Status: t.Status, Phase: waits.GatePhase(t.Phase, p.gates[t.ID]), PR: prurl.Number(t.PRURL)})
 		for _, d := range t.Deps {
 			gr.Edges = append(gr.Edges, graph.Edge{From: t.ID, To: d})
 		}
@@ -307,10 +308,7 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 		}
 		lead := fmt.Sprintf("%s %-3s %6s  ", mark, attempt, fmt.Sprintf("$%.2f", t.Cost))
 		row := lead + line
-		why := rowWaiting(t)
-		if w, ok := p.snap.Waiting[r.ID]; ok && w.What != "" && !t.WaitDead {
-			why = w.What // a PR that waits to be merged: its waiting text replaces a merge hint
-		}
+		why := trpRowNote(t, p.snap.Waiting[r.ID].What)
 		if why != "" {
 			if note := waitingNote(p.goal, why, width-lipgloss.Width(row)-3); note != "" {
 				row += " · " + note
