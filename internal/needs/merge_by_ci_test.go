@@ -1,9 +1,11 @@
 package needs
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -68,6 +70,38 @@ func TestMergeByCIListsReportedTasksWithTheirState(t *testing.T) {
 	got = nmcMerges(nmcCompute(f, false))
 	if d := got["g1/d"]; len(got) != 4 || d.CI != CINone || d.CILabel != "" {
 		t.Errorf("without a hook merge items = %+v, want all four, d without a CI state", got)
+	}
+}
+
+func TestMergeByCIListsMergeableTaskLikeCIGreen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ forge, what string }{
+		{"mergeable", "review and merge"},
+		{"conflicting", "waiting: forge reports conflicting"},
+		{"", "waiting: forge has not reported mergeable"},
+	} {
+		item := func(status string) Item {
+			f := newFixture(t)
+			f.goal([]string{"a"})
+			f.publish("g1/a", "main", "https://github.com/o/r/pull/12")
+			if _, err := f.s.AppendEvent(f.ctx, cistatus.Event, "g1", "g1/a", map[string]any{"sha": "abc",
+				"state": "success", "draft": false, "mergeable": tc.forge}); err != nil {
+				t.Fatal(err)
+			}
+			f.status("g1/a", status)
+			return nmcMerges(nmcCompute(f, true))["g1/a"]
+		}
+		green, got := item(store.TaskCIGreen), item(store.TaskMergeable)
+		if !reflect.DeepEqual(got, green) {
+			t.Errorf("forge %q: mergeable item = %+v, want the ci-green one %+v", tc.forge, got, green)
+		}
+		safe := tc.forge == "mergeable"
+		if got.What != tc.what || got.CILabel != "ci-green" || got.Mergeable != safe {
+			t.Errorf("forge %q: item = %+v, want %q, ci-green, Mergeable %v", tc.forge, got, tc.what, safe)
+		}
+		if command := "merge #12 on the forge"; safe && got.Command != command {
+			t.Errorf("Command = %q, want %q", got.Command, command)
+		}
 	}
 }
 

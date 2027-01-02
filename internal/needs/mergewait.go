@@ -24,7 +24,7 @@ type MergeFacts struct {
 	CIState      string // recorded CI state: "success", "failure" or not final
 	CISha        string // the sha CIState was recorded at
 	PublishedSha string // the sha last published for the task
-	TaskStatus   string // task status; "ci-green" is required
+	TaskStatus   string // task status; "ci-green" or "mergeable" is required
 	Mergeable    string // forge mergeability: "mergeable", "conflicting" or anything else (unknown)
 	CIFixActive  bool   // a CI fix is queued or running
 	Unlanded     []UnlandedDep
@@ -89,7 +89,7 @@ func MergeWait(f MergeFacts) string {
 	if f.CIFixActive {
 		return "waiting: CI fixer"
 	}
-	if f.CIState != "success" || f.CISha != f.PublishedSha || f.PublishedSha == "" || f.TaskStatus != "ci-green" {
+	if f.CIState != "success" || f.CISha != f.PublishedSha || f.PublishedSha == "" || (f.TaskStatus != store.TaskCIGreen && f.TaskStatus != store.TaskMergeable) {
 		return "waiting: CI running at " + shortSha(f.PublishedSha)
 	}
 	if !f.DraftKnown {
