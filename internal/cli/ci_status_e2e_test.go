@@ -151,12 +151,12 @@ func TestCIStatusGreenTaskIsShownAndLands(t *testing.T) {
 
 	cseStatus(t, h, "success")
 	cseRun(t, root, "keep", "g1")
-	cseWantStatus(t, s, store.TaskCIGreen)
+	cseWantStatus(t, s, store.TaskMergeable)
 	// The keeper marked the green PR ready after the hook's status, so it is not a draft and
 	// waits only for the forge's mergeable state, which the scripted hook never reports.
-	cseWantShown(t, root, store.TaskCIGreen, "success", "ci-green", "waiting: forge has not reported mergeable")
-	if got := cseStatusEvents(t, s); len(got) == 0 || got[len(got)-1] != store.TaskCIGreen {
-		t.Errorf("status events = %v, want the last to be %s", got, store.TaskCIGreen)
+	cseWantShown(t, root, store.TaskMergeable, "success", "ci-green", "waiting: forge has not reported mergeable")
+	if got := cseStatusEvents(t, s); len(got) == 0 || got[len(got)-1] != store.TaskMergeable {
+		t.Errorf("status events = %v, want the last to be %s", got, store.TaskMergeable)
 	}
 
 	gitC(t, root, "push", "-q", "origin", sha+":refs/heads/main")
@@ -226,7 +226,7 @@ func TestCIStatusRedTaskIsSentBackFixedAndTurnsGreen(t *testing.T) {
 
 	cseStatus(t, h, "success")
 	cseRun(t, root, "keep", "g1")
-	cseWantStatus(t, s, store.TaskCIGreen)
+	cseWantStatus(t, s, store.TaskMergeable)
 	if n := rsbStarted(t, s, cseTask); n != 1 {
 		t.Errorf("%s has %d %s events, want 1", cseTask, n, keeper.CIFixStartedEvent)
 	}

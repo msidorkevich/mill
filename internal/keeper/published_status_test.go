@@ -13,10 +13,10 @@ import (
 	"github.com/msidorkevich/mill/internal/syncer"
 )
 
-// kpsEach runs fn in a parallel subtest for each published status that a CI result gives.
+// kpsEach runs fn in a parallel subtest for each published status that follows a CI result.
 func kpsEach(t *testing.T, fn func(t *testing.T, status string)) {
 	t.Helper()
-	for _, status := range []string{store.TaskCIGreen, store.TaskCIRed} {
+	for _, status := range []string{store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable} {
 		t.Run(status, func(t *testing.T) {
 			t.Parallel()
 			fn(t, status)

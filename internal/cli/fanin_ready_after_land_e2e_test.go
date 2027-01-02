@@ -215,8 +215,8 @@ func TestFanInPublishedBeforeDependencyLandsIsMarkedReady(t *testing.T) {
 	if got := remoteRefs(t, bare)["refs/heads/"+fraBranch]; got != b.PublishedSHA {
 		t.Errorf("remote %s = %s, want the published commit %s (it started at %s)", fraBranch, got, b.PublishedSHA, published)
 	}
-	if st, reason := statusOf(t, s, fraFanIn); st != store.TaskCIGreen {
-		t.Errorf("%s = %s %q, want ci-green", fraFanIn, st, reason)
+	if st, reason := statusOf(t, s, fraFanIn); st != store.TaskMergeable {
+		t.Errorf("%s = %s %q, want mergeable", fraFanIn, st, reason)
 	}
 	// The fan-in was restacked: its head moved and no longer carries the dependency's branch.
 	if b.HeadSHA == before.HeadSHA {

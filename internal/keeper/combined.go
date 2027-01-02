@@ -1406,9 +1406,9 @@ func (c *combined) recordPair(ctx context.Context, culprit, partner store.Task, 
 }
 
 // gatedAtHead reports whether the branch br of task t, in the repository at root, is gated at
-// its head: its gate ran there, or t is ci-green and its published commit has the tree of the
-// head, as after a restack whose gate was deferred to CI (deferGateToCI). A tree that cannot be
-// read is an error.
+// its head: its gate ran there, or t is ci-green or mergeable and its published commit has the
+// tree of the head, as after a restack whose gate was deferred to CI (deferGateToCI). A tree
+// that cannot be read is an error.
 func gatedAtHead(ctx context.Context, root string, t store.Task, br store.Branch) (bool, error) {
 	if br.Name == "" || br.HeadSHA == "" {
 		return false, nil
@@ -1416,7 +1416,7 @@ func gatedAtHead(ctx context.Context, root string, t store.Task, br store.Branch
 	if br.GateSHA == br.HeadSHA {
 		return true, nil
 	}
-	if t.Status != store.TaskCIGreen || br.PublishedSHA == "" {
+	if (t.Status != store.TaskCIGreen && t.Status != store.TaskMergeable) || br.PublishedSHA == "" {
 		return false, nil
 	}
 	pubTree, err := gitx.TreeOf(ctx, root, br.PublishedSHA)

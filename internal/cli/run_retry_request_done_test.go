@@ -49,7 +49,7 @@ func TestRunAppliesRetryRequestWhenAllVerified(t *testing.T) {
 	s := openTestStore(t, root)
 	published := func(id string) bool {
 		st := blockedUpTask(t, s, id)
-		return st == store.TaskPublished || st == store.TaskCIGreen
+		return st == store.TaskPublished || st == store.TaskCIGreen || st == store.TaskMergeable
 	}
 	testenv.EventuallyUntil(t, "every task of g2 is verified and published", func() bool {
 		return published("g2/a") && published("g2/b")

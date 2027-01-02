@@ -193,9 +193,9 @@ func TestE2ECIBlockClearsWhenCIAtTheSameHeadTurnsGreen(t *testing.T) {
 	}
 	r, end, _ := ecbStart(t, root)
 	logs := runwOutput(r.stdout, r.stderr)
-	runwEventuallyUntil(t, "the task to turn ci-green once CI passes at its head", logs, end, func() bool {
+	runwEventuallyUntil(t, "the task to turn ci-green or mergeable once CI passes at its head", logs, end, func() bool {
 		st, _ := statusOf(t, s, cseTask)
-		return st == store.TaskCIGreen
+		return st == store.TaskCIGreen || st == store.TaskMergeable
 	})
 	runwEventuallyUntil(t, "the run to print that the block cleared", logs, end, func() bool {
 		return strings.Contains(r.stdout.String(), cseTask+": retried (clears when CI at "+strx.Short(published)+" passes)")

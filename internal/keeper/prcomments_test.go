@@ -70,8 +70,8 @@ func TestKeeperPRCommentsLeavesUnconfirmedCommentsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tk.Status != store.TaskCIGreen {
-		t.Fatalf("%s is %s, want ci-green", taskID, tk.Status)
+	if tk.Status != store.TaskMergeable {
+		t.Fatalf("%s is %s, want mergeable", taskID, tk.Status)
 	}
 	list, err := e.o.Store.ListPRComments(context.Background(), taskID)
 	if err != nil {

@@ -41,8 +41,8 @@ func TestReadyAfterNoChangeFixMarksGreenPRReady(t *testing.T) {
 		t.Fatalf("marked-ready events = %v, want one at %s", evs, pub)
 	}
 	tk := ciFixStatus(t, e)
-	if tk.Status != store.TaskCIGreen || !tk.Approved {
-		t.Fatalf("task = %s, approved %v; want ci-green and approved\n%s", tk.Status, tk.Approved, e.out)
+	if tk.Status != store.TaskMergeable || !tk.Approved {
+		t.Fatalf("task = %s, approved %v; want mergeable and approved\n%s", tk.Status, tk.Approved, e.out)
 	}
 	if e.ciFixPublished(t) != pub || len(res.Republished) != 0 || len(e.fake.Calls()) != 0 {
 		t.Fatalf("published %s, result %+v; want it left at %s with no agent run", e.ciFixPublished(t), res, pub)

@@ -67,5 +67,5 @@ func TestKeeperNoCIRunIsNotPendingPastTheGrace(t *testing.T) {
 	if len(res.NoCI) != 0 {
 		t.Errorf("after the CI result NoCI = %+v, want none", res.NoCI)
 	}
-	karWantStatus(t, e.env, taskID, store.TaskCIGreen)
+	karWantStatus(t, e.env, taskID, store.TaskMergeable)
 }

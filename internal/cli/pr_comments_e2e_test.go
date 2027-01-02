@@ -195,8 +195,8 @@ func TestPRCommentsUnconfirmedCreateOnlyANeedsItem(t *testing.T) {
 		if got := rvcStates(t, root, "g1/a"); len(got) != 1 || got["c1"] != store.PRCommentNew {
 			t.Fatalf("pass %d: comments = %v, want c1 new", pass, got)
 		}
-		if st := prcE2EStatus(t, root, "g1/a"); st != store.TaskCIGreen {
-			t.Fatalf("pass %d: g1/a = %s, want ci-green", pass, st)
+		if st := prcE2EStatus(t, root, "g1/a"); st != store.TaskMergeable {
+			t.Fatalf("pass %d: g1/a = %s, want mergeable", pass, st)
 		}
 		if !rvcNeedsPRComments(t, root, "g1/a") {
 			t.Errorf("pass %d: mill needs lists no pr-comments item for g1/a", pass)
@@ -292,8 +292,8 @@ func TestPRCommentsIgnoredNeverReturn(t *testing.T) {
 	if got := rvcStates(t, root, "g1/a"); got["c1"] != store.PRCommentIgnored || got["c2"] != store.PRCommentNew {
 		t.Fatalf("comments = %v, want c1 ignored and c2 new", got)
 	}
-	if st := prcE2EStatus(t, root, "g1/a"); st != store.TaskCIGreen {
-		t.Fatalf("g1/a = %s, want ci-green", st)
+	if st := prcE2EStatus(t, root, "g1/a"); st != store.TaskMergeable {
+		t.Fatalf("g1/a = %s, want mergeable", st)
 	}
 
 	if r := prcE2ERun(t, root, "review", "comments", "g1/a", "--ignore", "c2"); r.code != ExitOK {
@@ -317,8 +317,8 @@ func TestPRCommentsIgnoredNeverReturn(t *testing.T) {
 			t.Errorf("the ignored c1 was updated from the forge: body %q", c.Body)
 		}
 	}
-	if st := prcE2EStatus(t, root, "g1/a"); st != store.TaskCIGreen {
-		t.Errorf("g1/a = %s, want ci-green", st)
+	if st := prcE2EStatus(t, root, "g1/a"); st != store.TaskMergeable {
+		t.Errorf("g1/a = %s, want mergeable", st)
 	}
 	if got := prcE2ESendBacks(t, root, "g1"); len(got) != 0 {
 		t.Errorf("send_back interventions = %+v, want none", got)
@@ -374,7 +374,7 @@ func TestPRCommentsSendBackDuringRunWatchIsPickedUpByTheScheduler(t *testing.T) 
 			return false
 		}
 		head := remoteRefs(t, bare)["refs/heads/review/g2/a"]
-		if prcE2EStatus(t, root, "g2/a") == store.TaskCIGreen && head != first {
+		if st := prcE2EStatus(t, root, "g2/a"); (st == store.TaskCIGreen || st == store.TaskMergeable) && head != first {
 			return false // picked up, run again, re-published and passed CI: stop the watch
 		}
 		return ctx.Err() == nil
@@ -437,7 +437,7 @@ func TestPRCommentsHookWithoutPRCommentsIsReportedOnce(t *testing.T) {
 	if n != 1 {
 		t.Errorf("%d pr-comments-unsupported events, want 1", n)
 	}
-	if st := prcE2EStatus(t, root, "g1/a"); st != store.TaskCIGreen {
-		t.Errorf("g1/a = %s, want ci-green", st)
+	if st := prcE2EStatus(t, root, "g1/a"); st != store.TaskMergeable {
+		t.Errorf("g1/a = %s, want mergeable", st)
 	}
 }
