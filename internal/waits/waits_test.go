@@ -213,6 +213,23 @@ func TestWaitsDeriveFirstRuleThatApplies(t *testing.T) {
 			f.ci(id, wdrSHA, "success")
 			f.ready(id, wdrSHA)
 		}, store.Wait{Kind: store.WaitPRMerge, Tasks: []string{id}}},
+		{"merge of the PR of a mergeable task", func(f *wdrFixture) {
+			landed(f)
+			f.published(id, store.TaskMergeable)
+			f.ci(id, wdrSHA, "success")
+			f.ready(id, wdrSHA)
+		}, store.Wait{Kind: store.WaitPRMerge, Tasks: []string{id}}},
+		{"unlanded parents of a mergeable task before the merge", func(f *wdrFixture) {
+			f.published(id, store.TaskMergeable)
+			f.ci(id, wdrSHA, "success")
+			f.ready(id, wdrSHA)
+		}, store.Wait{Kind: store.WaitParent, For: store.WaitForLand, Tasks: []string{"g1/p", "g1/q"}}},
+		{"CI run of a mergeable task before the merge", func(f *wdrFixture) {
+			landed(f)
+			f.published(id, store.TaskMergeable)
+			f.ci(id, wdrSHA, "pending")
+			f.ready(id, wdrSHA)
+		}, ciRun},
 		{"nothing when marked ready at an older commit", func(f *wdrFixture) {
 			landed(f)
 			f.published(id, store.TaskCIGreen)

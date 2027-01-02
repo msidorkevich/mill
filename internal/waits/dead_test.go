@@ -322,9 +322,15 @@ func wddDrafts(t *testing.T, gp, gq string) *wdrFixture {
 	wddBranch(f, "g1/p", "hp", gp, "pp")
 	wddBranch(f, "g1/q", "hq", gq, "pq")
 	f.status(store.TaskCIGreen, "g1/p", "g1/q")
+	wddDraftWaits(f)
+	return f
+}
+
+// wddDraftWaits records the combined waits of the drafts on each other.
+func wddDraftWaits(f *wdrFixture) {
+	f.t.Helper()
 	wddSetWait(f, "g1/p", store.Wait{Kind: store.WaitCombined, Tasks: []string{"g1/q"}, Head: "hp", Base: wddBase, Detail: "a.go"})
 	wddSetWait(f, "g1/q", store.Wait{Kind: store.WaitCombined, Tasks: []string{"g1/p"}, Head: "hq", Base: wddBase, Detail: "a.go"})
-	return f
 }
 
 // wddBoth checks both drafts: dead for why, or alive when why is "".
@@ -390,6 +396,19 @@ func TestDeadWaitForCombinedCheckOfUngatedDrafts(t *testing.T) {
 		wddBoth(f, o, "")
 		o.SameTree = func(context.Context, string, string) (bool, error) { return false, errors.New("no such commit") }
 		wddError(f, "g1/p", o, "no such commit")
+	})
+	t.Run("published trees of the heads of mergeable tasks", func(t *testing.T) {
+		t.Parallel()
+		f := wddDrafts(t, "old", "old")
+		f.status(store.TaskMergeable, "g1/p", "g1/q")
+		wddDraftWaits(f) // a status change clears the recorded wait
+		o := wddOptions()
+		o.SameTree = func(_ context.Context, a, b string) (bool, error) {
+			return a == "pp" && b == "hp" || a == "pq" && b == "hq", nil
+		}
+		wddBoth(f, o, "")
+		o.SameTree = func(context.Context, string, string) (bool, error) { return false, nil }
+		wddBoth(f, o, ungated)
 	})
 	t.Run("a task that left", func(t *testing.T) {
 		t.Parallel()
