@@ -10,9 +10,9 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// gateWaitInFlightRunner is a RunTask whose tasks start in an agent phase and then follow the
-// test's commands: a phase (say store.PhaseGateWait) gives back the agent slot, as the pipeline
-// does before its gate, stores the task running in that phase and announces it on parked; a
+// gateWaitInFlightRunner is a RunTask whose tasks start with an agent, run as an agent command,
+// which ends at the test's first command. They follow the commands: a phase (say
+// store.PhaseGateWait) stores the task running in that phase and announces it on parked; a
 // final status ends the run. Between commands a task blocks on its channel.
 type gateWaitInFlightRunner struct {
 	s       *store.Store
@@ -31,30 +31,33 @@ func gateWaitInFlightNew(s *store.Store, ids ...string) *gateWaitInFlightRunner 
 
 func (r *gateWaitInFlightRunner) run(ctx context.Context, id string) (pipeline.Outcome, error) {
 	bg := context.WithoutCancel(ctx)
-	slot := pipeline.AgentSlotFrom(ctx)
 	if err := r.s.SetTaskStatus(bg, id, store.TaskRunning, store.PhaseImplement, ""); err != nil {
 		return pipeline.Outcome{}, err
 	}
-	r.started <- id
-	released := false
-	for {
-		var c string
+	next := func(ctx context.Context) string {
 		select {
-		case c = <-r.cmd[id]:
+		case c := <-r.cmd[id]:
+			return c
 		case <-ctx.Done():
-			c = store.TaskBlocked
+			return store.TaskBlocked
 		}
+	}
+	var c string
+	if ran, err := agentPart(ctx, r.s, id, func(ctx context.Context) error {
+		r.started <- id
+		c = next(ctx)
+		return nil
+	}); !ran {
+		c, _ = notStarted(err)
+	}
+	for ; ; c = next(ctx) {
 		switch c {
-		case store.TaskVerified, store.TaskBlocked:
+		case store.TaskVerified, store.TaskBlocked, store.TaskPending:
 			if err := r.s.SetTaskStatus(bg, id, c, "", ""); err != nil {
 				return pipeline.Outcome{}, err
 			}
 			return pipeline.Outcome{Status: c}, nil
 		default:
-			if !released {
-				slot.Release()
-				released = true
-			}
 			if err := r.s.SetTaskStatus(bg, id, store.TaskRunning, c, ""); err != nil {
 				return pipeline.Outcome{}, err
 			}

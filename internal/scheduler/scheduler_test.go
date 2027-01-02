@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/agentcmd"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/store"
@@ -58,15 +59,37 @@ func newGoal(t *testing.T, tasks ...task) (*store.Store, string) {
 	return s, g.ID
 }
 
+// agentPart runs fn as the agent of task id, on the runner "fake", the way the pipeline does:
+// through an agent command that a run starts at its desk under an agent slot. ran is false when
+// fn was not called, and err says why then: agentcmd.ErrPaused or the end of ctx or the run.
+func agentPart(ctx context.Context, s *store.Store, id string, fn func(ctx context.Context) error) (ran bool, err error) {
+	err = agentcmd.Run(ctx, agentcmd.Deps{Store: s, Poll: time.Millisecond}, agentcmd.Input{Task: id, Attempt: 1, Role: "implementer"}, 0, "test",
+		agentcmd.Job{Runner: "fake", Run: func(ctx context.Context) (agentcmd.End, error) {
+			ran = true
+			return agentcmd.End{State: store.CommandDone}, fn(ctx)
+		}})
+	return ran, err
+}
+
+// notStarted is how a task whose agent did not start ends, as in the pipeline: pending when its
+// runner is paused, blocked as interrupted otherwise.
+func notStarted(err error) (status, reason string) {
+	if errors.Is(err, agentcmd.ErrPaused) {
+		return store.TaskPending, pipeline.AuthReason("fake")
+	}
+	return store.TaskBlocked, "interrupted"
+}
+
 // fake is a RunTask that writes statuses through the store like the pipeline does and records
-// what ran when. Tasks listed in hold wait for a status on their release channel (or for ctx
+// what ran when. Its agent part runs as an agent command (agentPart), so what it records is
+// what agents ran. Tasks listed in hold wait for a status on their release channel (or for ctx
 // to end, which blocks them as interrupted); others end at once with decide's status.
 type fake struct {
 	s       *store.Store
 	decide  func(id string) (status, reason string, err error)
 	hold    map[string]bool
 	release map[string]chan string
-	started chan string // every start, buffered
+	started chan string // every agent start, buffered
 	// limits makes a task's next run end rate limited with this reset time (zero = unknown).
 	limits map[string]time.Time
 
@@ -95,6 +118,28 @@ func (f *fake) run(ctx context.Context, id string) (pipeline.Outcome, error) {
 	}
 	f.mu.Lock()
 	f.seen = append(f.seen, id+"="+t.Status)
+	f.mu.Unlock()
+	if err := f.s.SetTaskStatus(bg, id, store.TaskRunning, store.PhaseImplement, ""); err != nil {
+		return pipeline.Outcome{}, err
+	}
+	var out pipeline.Outcome
+	var runErr error
+	ran, err := agentPart(ctx, f.s, id, func(ctx context.Context) error {
+		out, runErr = f.agent(ctx, id)
+		return nil
+	})
+	if !ran {
+		out.Status, out.Reason = notStarted(err)
+	}
+	if err := f.s.SetTaskStatus(bg, id, out.Status, "", out.Reason); err != nil {
+		return pipeline.Outcome{}, err
+	}
+	return out, runErr
+}
+
+// agent is the agent of a run of task id.
+func (f *fake) agent(ctx context.Context, id string) (pipeline.Outcome, error) {
+	f.mu.Lock()
 	for _, r := range f.running {
 		f.overlaps = append(f.overlaps, [2]string{r, id})
 	}
@@ -102,9 +147,6 @@ func (f *fake) run(ctx context.Context, id string) (pipeline.Outcome, error) {
 	f.maxActive = max(f.maxActive, len(f.running))
 	f.events = append(f.events, "start "+id)
 	f.mu.Unlock()
-	if err := f.s.SetTaskStatus(bg, id, store.TaskRunning, store.PhaseImplement, ""); err != nil {
-		return pipeline.Outcome{}, err
-	}
 	f.started <- id
 
 	status, reason := store.TaskVerified, ""
@@ -129,9 +171,6 @@ func (f *fake) run(ctx context.Context, id string) (pipeline.Outcome, error) {
 	f.running = slices.DeleteFunc(f.running, func(r string) bool { return r == id })
 	f.events = append(f.events, "end "+id)
 	f.mu.Unlock()
-	if err := f.s.SetTaskStatus(bg, id, status, "", reason); err != nil {
-		return pipeline.Outcome{}, err
-	}
 	return pipeline.Outcome{Status: status, Reason: reason, RateLimited: limited, ResetsAt: resets}, runErr
 }
 

@@ -66,11 +66,11 @@ func TestSchedulerSharedAgentSlotsHeldSlotDelaysStartUntilReleased(t *testing.T)
 	sch := &Scheduler{Store: s, MaxParallel: 1, Slots: slots, RunTask: f.run, Sleep: p.sleep}
 	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
-	// Run polls several times with the only slot held elsewhere: no task starts.
+	// Run polls several times with the only slot held elsewhere: a's attempt stays queued.
 	p.ssAwaitWaits(t, 3, ended)
 	f.noStart(t)
-	if st := status(t, s, a); st.Status != store.TaskPending {
-		t.Fatalf("a = %s while the only agent slot is held, want pending", st.Status)
+	if cmds := aexCommands(t, s, a); len(cmds) != 1 || cmds[0].State != store.CommandQueued {
+		t.Fatalf("commands of a = %+v while the only agent slot is held, want one queued", cmds)
 	}
 
 	release()

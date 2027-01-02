@@ -2,9 +2,11 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -101,31 +103,6 @@ func TestWaitReasonNamesOwnGlobAndRunningTask(t *testing.T) {
 	swrEnd(t, s, ch, a, b, c)
 }
 
-func TestWaitReasonNamesLiveMaxParallelWhenEverySlotIsHeld(t *testing.T) {
-	t.Parallel()
-	s, g := newGoal(t, task{id: "a"}, task{id: "b"}, task{id: "c"})
-	a, b, c := store.TaskID(g, "a"), store.TaskID(g, "b"), store.TaskID(g, "c")
-	f := newFake(s, a, b, c)
-	lim := &liveCfgLimits{parallel: 1, in: 5}
-	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 5, Limits: lim.get, RunTask: f.run, Sleep: pollSleep}
-	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
-	f.waitStartUntil(t, ended)
-	swrAwait(t, s, b, "waiting for a free agent slot (max_parallel = 1)", ended)
-	swrAwait(t, s, c, "waiting for a free agent slot (max_parallel = 1)", ended)
-	lim.set(2, 5)
-	if id := f.waitStartUntil(t, ended); id != b {
-		t.Fatalf("started %s, want %s", id, b)
-	}
-	if got := swrReason(t, s, b); got != "" {
-		t.Fatalf("wait reason of the started task = %q, want none", got)
-	}
-	swrAwait(t, s, c, "waiting for a free agent slot (max_parallel = 2)", ended)
-	for _, id := range []string{a, b, c} {
-		f.release[id] <- store.TaskVerified
-	}
-	swrEnd(t, s, ch, a, b, c)
-}
-
 func TestWaitReasonNamesLiveMaxInFlight(t *testing.T) {
 	t.Parallel()
 	s, g := newGoal(t, task{id: "a"}, task{id: "b"}, task{id: "c"})
@@ -150,10 +127,11 @@ func TestWaitReasonIsRecordedAgainAfterItWasClearedElsewhere(t *testing.T) {
 	s, g := newGoal(t, task{id: "a"}, task{id: "b"})
 	a, b := store.TaskID(g, "a"), store.TaskID(g, "b")
 	f := newFake(s, a)
-	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, RunTask: f.run, Sleep: pollSleep}
+	lim := &liveCfgLimits{parallel: 1} // Run polls while it is full
+	sch := &Scheduler{Store: s, MaxParallel: 1, Limits: lim.get, RunTask: f.run, Sleep: pollSleep}
 	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 	f.waitStartUntil(t, ended)
-	const want = "waiting for a free agent slot (max_parallel = 1)"
+	const want = "waiting: max_in_flight = 1 tasks started"
 	swrAwait(t, s, b, want, ended)
 	// A status change clears the stored reason without the run knowing.
 	if err := s.SetTaskStatus(context.Background(), b, store.TaskPending, "", "touched"); err != nil {
@@ -194,34 +172,53 @@ func TestWaitReasonClearedWhileLoadHoldStopsTheTask(t *testing.T) {
 	a, b := store.TaskID(g, "a"), store.TaskID(g, "b")
 	f := newFake(s, a)
 	h := &lhHold{}
-	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, RunTask: f.run, Sleep: pollSleep, LoadHold: h.check}
+	lim := &liveCfgLimits{parallel: 1, in: 1}
+	sch := &Scheduler{Store: s, MaxParallel: 1, Limits: lim.get, RunTask: f.run, Sleep: pollSleep, LoadHold: h.check}
 	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 	f.waitStartUntil(t, ended)
-	swrAwait(t, s, b, "waiting for a free agent slot (max_parallel = 1)", ended)
+	swrAwait(t, s, b, "waiting: max_in_flight = 1 tasks started", ended)
+	// There is room for b now, but a gate waits for the machine load.
 	h.set(true, nil)
+	lim.set(1, 2)
 	swrAwait(t, s, b, "", ended)
+	if st := status(t, s, b); st.Status != store.TaskPending {
+		t.Fatalf("b = %s during the load hold, want pending", st.Status)
+	}
+	lim.set(1, 1)
+	swrAwait(t, s, b, "waiting: max_in_flight = 1 tasks started", ended)
 	h.set(false, nil)
-	swrAwait(t, s, b, "waiting for a free agent slot (max_parallel = 1)", ended)
 	f.release[a] <- store.TaskVerified
 	swrEnd(t, s, ch, a, b)
 }
 
 func TestWaitReasonClearedWhenItsRunnerIsHeld(t *testing.T) {
 	t.Parallel()
-	s, g := newGoal(t, task{id: "a"}, task{id: "b"})
-	a, b := store.TaskID(g, "a"), store.TaskID(g, "b")
+	s, g := newGoal(t, task{id: "a"}, task{id: "x"}, task{id: "b"})
+	a, x, b := store.TaskID(g, "a"), store.TaskID(g, "x"), store.TaskID(g, "b")
 	f := newFake(s, a)
-	slots := NewAgentSlots(1)
-	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, Slots: slots, RunTask: f.run, Sleep: pollSleep,
+	expire := make(chan struct{})
+	lim := &liveCfgLimits{parallel: 2, in: 2}
+	sch := &Scheduler{Store: s, MaxParallel: 2, Limits: lim.get, Sleep: pollSleep,
+		RunTask: func(ctx context.Context, id string) (pipeline.Outcome, error) {
+			if id != x {
+				return f.run(ctx, id)
+			}
+			<-expire
+			return pipeline.Outcome{AuthExpired: true, AuthRunner: "codex"}, nil
+		},
 		NextRunner: func(context.Context, string) (string, error) { return "codex", nil }}
 	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 	f.waitStartUntil(t, ended)
-	swrAwait(t, s, b, "waiting for a free agent slot (max_parallel = 1)", ended)
-	slots.a.pause("codex")
+	swrAwait(t, s, b, "waiting: max_in_flight = 2 tasks started", ended)
+	close(expire)
 	swrAwait(t, s, b, "", ended)
 	f.release[a] <- store.TaskVerified
-	if r := wait(t, ch); r.err != nil {
-		t.Fatal(r.err)
+	var auth *AuthError
+	if r := wait(t, ch); !errors.As(r.err, &auth) {
+		t.Fatalf("RunGoal = %v, want an AuthError", r.err)
+	}
+	if st := status(t, s, b); st.Status != store.TaskPending {
+		t.Fatalf("b = %s, want pending", st.Status)
 	}
 }
 
@@ -247,34 +244,4 @@ func TestWaitReasonNamesAReopenedDependency(t *testing.T) {
 	f.release[d] <- store.TaskVerified
 	f.release[a] <- store.TaskVerified
 	swrEnd(t, s, ch, a, b, d)
-}
-
-// A slot released after a poll found none free for a task, such as while its wait reason is
-// written, goes to that task, not to a later one the same poll looks at.
-func TestWaitReasonTaskKeepsItsTurnWhenASlotIsReleasedDuringThePoll(t *testing.T) {
-	t.Parallel()
-	s, g := newGoal(t, task{id: "a"}, task{id: "b"})
-	a, b := store.TaskID(g, "a"), store.TaskID(g, "b")
-	f := newFake(s, a, b)
-	slots := NewAgentSlots(1)
-	release, ok := slots.TryTake()
-	if !ok {
-		t.Fatal("no free agent slot in a new set")
-	}
-	// NextRunner is asked only while some runner is paused.
-	slots.a.pause("codex")
-	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, Slots: slots, RunTask: f.run, Sleep: pollSleep,
-		NextRunner: func(_ context.Context, id string) (string, error) {
-			if id == b {
-				release() // the poll has already skipped a
-			}
-			return "claude", nil
-		}}
-	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
-	if id := f.waitStartUntil(t, ended); id != a {
-		t.Errorf("started %s first, want %s", id, a)
-	}
-	f.release[a] <- store.TaskVerified
-	f.release[b] <- store.TaskVerified
-	swrEnd(t, s, ch, a, b)
 }

@@ -331,18 +331,19 @@ func TestPublishConflictRunShowsWaitingReasonsUntilTasksStart(t *testing.T) {
 		return `{"implementer": [{"shell": ` + rmrShell(t, log, g.dir, name+"-agent") + `, ` + rarDone +
 			`, "files": {"` + file + `": "` + name + `\n"}}], "verifier": [` + rarPass + `]}`
 	}
-	// a and b share s.txt; c only needs the agent slot, of which there is one.
+	// a and b share s.txt; a and c are the two tasks in flight, so d waits for one to end.
 	root := schedRepoCfg(t, `{"tasks": {"g1/a": `+task("a", "s.txt")+`, "g1/b": `+task("b", "s.txt")+
-		`, "g1/c": `+task("c", "c.txt")+`}}`, "max_parallel = 1\nmax_parallel_gates = 3\nmax_in_flight = 3\n")
+		`, "g1/c": `+task("c", "c.txt")+`, "g1/d": `+task("d", "d.txt")+`}}`, "max_parallel = 2\nmax_parallel_gates = 3\nmax_in_flight = 2\n")
 	approvePlan(t, root, "g1", schedPlan(t, g, "Waits",
-		schedTask{id: "a", file: "s.txt", barrier: "a-gate"},
+		schedTask{id: "a", file: "s.txt"},
 		schedTask{id: "b", file: "s.txt"},
-		schedTask{id: "c", file: "c.txt"}))
+		schedTask{id: "c", file: "c.txt"},
+		schedTask{id: "d", file: "d.txt"}))
 	s := openTestStore(t, root)
 	r := startRun(t, root, g)
 
 	shares := "\nb: waiting: shares s.txt with g1/a (running)\n"
-	slot := "\nc: waiting for a free agent slot (max_parallel = 1)\n"
+	room := "\nd: waiting: max_in_flight = 2 tasks started\n"
 	show := func() string {
 		t.Helper()
 		res := run(t, root, nil, "goal", "show", "g1")
@@ -353,23 +354,17 @@ func TestPublishConflictRunShowsWaitingReasonsUntilTasksStart(t *testing.T) {
 	}
 	waitSched(t, r, "both waiting reasons", func() bool {
 		out := show()
-		return strings.Contains(out, shares) && strings.Contains(out, slot)
+		return strings.Contains(out, shares) && strings.Contains(out, room)
 	})
 
-	// a goes into its gate and gives up the slot: c starts and loses its reason.
-	g.release(t, "a-agent")
-	waitStatus(t, s, r, "g1/c", store.TaskRunning)
-	if out := show(); strings.Contains(out, "\nc: waiting") || !strings.Contains(out, shares) {
-		t.Errorf("goal show after c started:\n%s", out)
-	}
-
-	// a ends: b starts and loses its reason.
-	g.release(t, "a-gate", "c-agent")
+	// a and c end: b and d start, each held in its agent, and lose their reasons.
+	g.release(t, "a-agent", "c-agent")
 	waitStatus(t, s, r, "g1/b", store.TaskRunning)
-	if out := show(); strings.Contains(out, "\nb: waiting") || strings.Contains(out, "\nc: waiting") {
-		t.Errorf("goal show after b started:\n%s", out)
+	waitStatus(t, s, r, "g1/d", store.TaskRunning)
+	if out := show(); strings.Contains(out, "\nb: waiting") || strings.Contains(out, "\nd: waiting") {
+		t.Errorf("goal show after b and d started:\n%s", out)
 	}
-	g.release(t, "b-agent")
+	g.release(t, "b-agent", "d-agent")
 	if code := r.finish(t); code != ExitOK {
 		t.Errorf("run: exit code %d\n%s\n%s", code, r.stdout, r.stderr)
 	}

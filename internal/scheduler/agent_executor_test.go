@@ -57,14 +57,8 @@ func (r *aexRun) attempt(ctx context.Context, id string) error {
 		})
 }
 
-// runTask gives back the task's own agent slot, waits for proceed and runs one attempt.
+// runTask waits for proceed and runs one attempt.
 func (r *aexRun) runTask(ctx context.Context, id string) (pipeline.Outcome, error) {
-	pipeline.AgentSlotFrom(ctx).Release()
-	return r.runHolding(ctx, id)
-}
-
-// runHolding is runTask for a task that keeps its own agent slot.
-func (r *aexRun) runHolding(ctx context.Context, id string) (pipeline.Outcome, error) {
 	bg := context.WithoutCancel(ctx)
 	if err := r.s.SetTaskStatus(bg, id, store.TaskRunning, "", ""); err != nil {
 		return pipeline.Outcome{}, err
@@ -275,7 +269,6 @@ func TestAgentExecutorRecordsWhyAQueuedAttemptDoesNotStart(t *testing.T) {
 		{name: "budget", inFlight: 3, budget: true, want: "the goal's budget is spent"},
 		{name: "load hold", inFlight: 3, load: true, want: agentLoadHoldNote},
 		{name: "limited runner", inFlight: 3, outcome: pipeline.Outcome{RateLimited: true, LimitRunner: "claude"}, want: "runner claude rate limited"},
-		{name: "logged-out runner", inFlight: 3, outcome: pipeline.Outcome{AuthExpired: true, AuthRunner: "claude"}, want: "runner claude logged out"},
 		{name: "max_in_flight", inFlight: 2, want: store.InFlightFullWait(2, 2)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -291,7 +284,7 @@ func TestAgentExecutorRecordsWhyAQueuedAttemptDoesNotStart(t *testing.T) {
 				}
 				return "", nil
 			}
-			hold := tc.outcome.RateLimited || tc.outcome.AuthExpired
+			hold := tc.outcome.RateLimited
 			xEnd := make(chan struct{})
 			sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: tc.inFlight, Desk: r.desk, Sleep: pollSleep,
 				LoadHold: func(context.Context) (bool, error) { return tc.load && held.Load(), nil },
@@ -334,8 +327,7 @@ func TestAgentExecutorRecordsWhyAQueuedAttemptDoesNotStart(t *testing.T) {
 				}
 			}
 			cancel()
-			var auth *AuthError
-			if res := testenv.Receive(t, "the run to end", ch); res.err != nil && !(tc.outcome.AuthExpired && errors.As(res.err, &auth)) {
+			if res := testenv.Receive(t, "the run to end", ch); res.err != nil {
 				t.Fatal(res.err)
 			}
 			if tc.budget || tc.load {
@@ -397,7 +389,7 @@ func TestAgentExecutorStartsAttemptOfTaskInFlightWhileMaxInFlightIsReached(t *te
 	r, kw := aexNew(s, a), exqNew(s)
 	// Two units in flight, a and the keeper item, which holds no agent slot: one slot is free,
 	// and no poll comes by itself, as nothing pokes the poller.
-	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 2, Desk: r.desk, RunTask: r.runHolding, Sleep: newPoller().sleep}
+	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 2, Desk: r.desk, RunTask: r.runTask, Sleep: newPoller().sleep}
 	ch, end := swsRunAll(testenv.HangContext(t), sch, RunOptions{Goal: g, Commands: kw})
 	exqWant(t, kw.exqStart(t, end), id)
 	testenv.ReceiveUntil(t, "a to run", r.entered, end)
@@ -415,9 +407,11 @@ func TestAgentExecutorStartsAttemptOfTaskInFlightWhileMaxInFlightIsReached(t *te
 
 func TestAgentExecutorStartsRequeuedAttemptOnlyAfterItsFirstRunIsHandled(t *testing.T) {
 	t.Parallel()
-	s, g := newGoal(t, task{id: "a"})
-	a := store.TaskID(g, "a")
-	r := aexNew(s, a)
+	s, g := newGoal(t, task{id: "a"}, task{id: "h"})
+	a, h := store.TaskID(g, "a"), store.TaskID(g, "h")
+	// The attempt is of a task the run has not in flight, so it holds the awake assertion itself.
+	exqStatus(t, s, a, store.TaskRunning, store.TaskVerified)
+	r := aexNew(s, h)
 	r.check = func(context.Context) (string, error) { return "", nil }
 	r.notReady.Store(1)
 	awake := &aexAwake{blocked: make(chan struct{}), released: make(chan struct{})}
@@ -425,10 +419,10 @@ func TestAgentExecutorStartsRequeuedAttemptOnlyAfterItsFirstRunIsHandled(t *test
 	defer letGo()
 	p := &ssSleeper{}
 	// A second slot is free while the first run's goroutine still holds its own.
-	sch := &Scheduler{Store: s, MaxParallel: 2, Desk: r.desk, RunTask: r.runTask, Sleep: p.sleep}
+	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 3, Desk: r.desk, RunTask: r.runTask, Sleep: p.sleep}
 	ch, end := swsRunGoal(testenv.HangContext(t), sch, g, Options{Awake: awake})
-	testenv.ReceiveUntil(t, "a to run", r.entered, end)
-	close(r.proceed[a])
+	testenv.ReceiveUntil(t, "h to run", r.entered, end)
+	_, errs := r.aexOutside(t, testenv.HangContext(t), a, end)
 	testenv.ReceiveUntil(t, "the attempt that was not ready to return", awake.blocked, end)
 	p.ssAwaitWaits(t, 2, end) // a whole poll in between
 	cmds := aexCommands(t, s, a)
@@ -438,6 +432,12 @@ func TestAgentExecutorStartsRequeuedAttemptOnlyAfterItsFirstRunIsHandled(t *test
 	letGo()
 	testenv.ReceiveUntil(t, "the attempt", r.started, end)
 	testenv.SendUntil(t, "the attempt to end", r.finish, struct{}{}, end)
+	if err := testenv.ReceiveUntil(t, "the attempt's result", errs, end); err != nil {
+		t.Fatal(err)
+	}
+	close(r.proceed[h])
+	testenv.ReceiveUntil(t, "h's attempt", r.started, end)
+	testenv.SendUntil(t, "h's attempt to end", r.finish, struct{}{}, end)
 	if res := wait(t, ch); res.err != nil || res.res.Status != store.GoalDone {
 		t.Fatalf("RunGoal = %+v, %v", res.res, res.err)
 	}

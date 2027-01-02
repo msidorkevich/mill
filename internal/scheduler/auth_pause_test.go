@@ -130,7 +130,7 @@ func TestAuthPauseStopsNewAgentsLetsGatesFinishAndLeavesTasksPending(t *testing.
 		work: map[string]string{a: "a.go", b: "b.go"},
 	}
 	p.Runner = r1
-	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 3, RunTask: p.Run, Gates: pipelineGates(p), Out: out, Now: clock, Sleep: pollSleep}
+	sch := &Scheduler{Store: s, MaxParallel: 3, MaxInFlight: 3, RunTask: p.Run, Gates: pipelineGates(p), Out: out, Now: clock, Sleep: pollSleep}
 
 	type runOut struct {
 		res Result
@@ -142,8 +142,8 @@ func TestAuthPauseStopsNewAgentsLetsGatesFinishAndLeavesTasksPending(t *testing.
 		ch <- runOut{res, err}
 	})
 
-	// g and a start; g enters its gate and frees its agent slot for b. a and b hold their
-	// agents; three tasks are in flight, so c waits.
+	// g, a and b start; g enters its gate, a and b hold their agents. Three tasks are in flight,
+	// so c waits.
 	authPauseWait(t, "g in its gate", func() bool { return status(t, s, g).Phase == store.PhaseGateWait && authPauseGateRunning(t, s, g) }, ended)
 	authPauseWait(t, "a and b running their agents", func() bool { return authPauseStarted(r1, a) && authPauseStarted(r1, b) }, ended)
 
@@ -240,30 +240,5 @@ func TestAuthPauseStopsNewAgentsLetsGatesFinishAndLeavesTasksPending(t *testing.
 		if n := implementerAttempts(t, s, id); n != 3 {
 			t.Errorf("%s implementer attempts = %d, want 3 (1 auth + 2 in the second run)", id, n)
 		}
-	}
-}
-
-func TestAuthPauseTaskWaitingForAgentSlotGoesBackToPending(t *testing.T) {
-	t.Parallel()
-	slots := newAgentSlots(1)
-	held := &taskSlot{slots: slots}
-	if err := held.Acquire(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	waiting := &taskSlot{slots: slots}
-	errc := make(chan error, 1)
-	ended := swsGo("the waiting Acquire returned", func() { errc <- waiting.Acquire(context.Background()) })
-	authPauseWait(t, "the second task to wait for a slot", func() bool {
-		slots.mu.Lock()
-		defer slots.mu.Unlock()
-		return slots.waiting == 1
-	}, ended)
-	held.PauseAgents()
-	if err := testenv.ReceiveUntil(t, "the waiting Acquire to return after the pause", errc, ended); !errors.Is(err, pipeline.ErrAgentsPaused) {
-		t.Fatalf("Acquire = %v, want ErrAgentsPaused", err)
-	}
-	held.Release()
-	if slots.tryTake("") {
-		t.Fatal("a new task took an agent slot after the pause")
 	}
 }
