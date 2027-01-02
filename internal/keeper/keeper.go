@@ -610,6 +610,10 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	if err := k.ciRerunNoRunner(ctx); err != nil {
 		return res, err
 	}
+	// A cancelled CI run is re-run, once per head.
+	if err := k.ciRerunCancelled(ctx); err != nil {
+		return res, err
+	}
 	if res.CIReruns, err = k.ciReruns(ctx); err != nil {
 		return res, err
 	}
