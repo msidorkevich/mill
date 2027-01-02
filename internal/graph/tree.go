@@ -12,6 +12,7 @@ type Row struct {
 	Label     string
 	Status    string
 	Phase     string   // what a running task is doing; "" when not known
+	PR        string   // the task's PR number as text; "" when none (see Node.PR)
 	Depth     int      // 0 for roots
 	Prefix    string   // continuation art of the ancestors: "│  " or three spaces per level
 	Connector string   // "" for roots, "├─ "/"└─ " for children, "├─▶ "/"└─▶ " for joins
@@ -25,9 +26,9 @@ func Finished(status string) bool {
 }
 
 // waitDone reports whether a task with status needs no waiting for: verified, published,
-// ci-green, ci-red, landed or dropped. A task waiting on one of these is not listed in WaitsFor.
+// mergeable, ci-green, ci-red, landed or dropped. A task waiting on one of these is not listed in WaitsFor.
 func waitDone(status string) bool {
-	return status == "verified" || status == "published" || status == "ci-green" || status == "ci-red" || Finished(status)
+	return status == "verified" || status == "published" || status == "mergeable" || status == "ci-green" || status == "ci-red" || Finished(status)
 }
 
 // Tree returns the rows of g's task tree in display order. Edges implied by a longer path
@@ -161,7 +162,7 @@ func Tree(g Graph) ([]Row, error) {
 	var walk func(i, depth int, prefix, connector string)
 	walk = func(i, depth int, prefix, connector string) {
 		n := g.Nodes[i]
-		row := Row{ID: n.ID, Label: n.Label, Status: n.Status, Phase: n.Phase, Depth: depth, Prefix: prefix, Connector: connector}
+		row := Row{ID: n.ID, Label: n.Label, Status: n.Status, Phase: n.Phase, PR: n.PR, Depth: depth, Prefix: prefix, Connector: connector}
 		if join[i] {
 			row.Joins = labels(reduced[i])
 		} else {
