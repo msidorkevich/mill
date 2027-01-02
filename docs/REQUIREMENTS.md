@@ -441,6 +441,31 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   reference is gone (no such command queued or running, no CI run for that head, a merged PR) is
   a dead wait: the pass decides again and enqueues what the state needs, and the wait is recorded
   as an event. Only a wait on the operator or on a merge lasts until a person acts.
+- **CQ12. Every block says what clears it.** A blocked task records one of two reasons:
+  - *A condition:* something outside the task that mill can observe, such as a dependency or a
+    goal landing, the base branch turning green at a new tip, a sibling task changing or landing,
+    CI turning green on a head, the API or the host working again, or the machine waking. The pass
+    checks it, and once it holds, mill retries the task without counting an attempt. The TUI and
+    `mill needs` show "clears when <condition>" on the task; it is not a "Needs you" item.
+  - *A decision:* only the operator can make it, and the block names the action that makes it,
+    such as granting a task or goal more budget, adding files to a task's owns, or dropping the
+    task. It is a "Needs you" item; one TUI key runs the action, and the same action is a `mill`
+    command.
+
+  A block with neither is a bug: the store refuses it, and a test over the code finds none. A
+  task that fails for a cause outside its change (a red base, a test in a file another task owns)
+  is held on a condition, never on a decision. A merge check or combined check that fails on a
+  test sends the fix to the task that owns the test's file, and holds the other task until that
+  one changes or lands. Attempts that keep failing for a cause inside the task end, at
+  `max_attempts`, in a decision whose actions are another attempt with a note, a spec edit, or a
+  drop.
+- **CQ13. A red base has one fix goal.** The base is red when a gate or CI fails on the tip of the
+  base branch itself, without the task's change. Mill then drafts one goal that fixes it, or
+  reuses the open one, and starts it without waiting for the operator, since it only repairs the
+  base. Every task whose gate fails the same way on that tip is held on the condition "goal gN
+  lands" (CQ12). When the fix lands, the held tasks are restacked and retried without counting an
+  attempt. A pass in a different tree, such as a combined check's merge, is not a pass on the same
+  code, so such a failure is never taken for a flaky test.
 
 ### Core and effects (CO)
 
