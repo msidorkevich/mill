@@ -18,6 +18,9 @@ import (
 // rnxMaxGates is the gate slot limit the Running now pane reads queued waits with.
 const rnxMaxGates = 2
 
+// rnxMaxAgents is the agent limit the Running now pane reads queued waits with.
+const rnxMaxAgents = 2
+
 // rnxStore opens a temporary store on the injected clock, in which every claim is alive, and
 // seeds it with one row of each kind: a running gate on g1/a, a queued gate on g1/c, an
 // implement attempt on g1/b, a task rebase claim on g1/d resolving conflicts, and a published
@@ -95,7 +98,7 @@ func rnxStore(t *testing.T) *store.Store {
 func rnxRunning(s *store.Store) func(context.Context) ([]nowrun.Row, error) {
 	return func(ctx context.Context) ([]nowrun.Row, error) {
 		return nowrun.Rows(ctx, s, nowrun.Options{QueuedWaits: func(ctx context.Context) (map[int64]string, error) {
-			return s.QueuedCommandWaits(ctx, rnxMaxGates)
+			return s.QueuedCommandWaits(ctx, rnxMaxAgents, rnxMaxGates)
 		}})
 	}
 }
