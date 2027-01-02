@@ -36,7 +36,7 @@ func runTaskRepublish(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	if !store.IsPublished(t.Status) {
-		return fail(fmt.Errorf("task %s is %s: only a published, ci-green or ci-red task can be pushed again; publish it first with `mill review approve %s`", id, t.Status, id))
+		return fail(fmt.Errorf("task %s is %s: only a published, ci-green, ci-red or mergeable task can be pushed again; publish it first with `mill review approve %s`", id, t.Status, id))
 	}
 	res, err := publish.Publish(ctx, publish.Options{Store: s, Cfg: cfg, Paths: paths, TaskID: id, Out: env.Stdout, Renew: true, GateSlotPoll: approveGateSlotPoll})
 	if err != nil {

@@ -44,7 +44,7 @@ func runGoalGraph(ctx context.Context, env Env, args []string) int {
 	gates := waits.GateStates(queue)
 	var g graph.Graph
 	for _, t := range v.Tasks {
-		g.Nodes = append(g.Nodes, graph.Node{ID: t.LocalID, Label: t.LocalID, Status: t.Status, Phase: waits.GatePhase(t.Phase, gates[t.ID])})
+		g.Nodes = append(g.Nodes, graph.Node{ID: t.LocalID, Label: t.LocalID, Status: t.Status, Phase: waits.GatePhase(t.Phase, gates[t.ID]), PR: t.PR})
 		for _, d := range t.DependsOn {
 			g.Edges = append(g.Edges, graph.Edge{From: t.LocalID, To: d})
 		}

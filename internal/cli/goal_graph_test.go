@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -215,5 +216,54 @@ func TestGoalGraphColorForcedColoursPhasesApart(t *testing.T) {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("output lacks %q:\n%q", want, r.stdout)
 		}
+	}
+}
+
+// prGraphRepo is a goal with a mergeable, a published and a pending task, where each of the
+// first two has recorded the PR URL given for it ("" records none).
+func prGraphRepo(t *testing.T, mergeableURL, publishedURL string) string {
+	t.Helper()
+	root, s := cpsStoreRepo(t, store.TaskMergeable, store.TaskPublished, store.TaskPending)
+	ctx := context.Background()
+	for id, u := range map[string]string{"g1/a": mergeableURL, "g1/b": publishedURL} {
+		if u == "" {
+			continue
+		}
+		if err := s.SaveBranch(ctx, store.Branch{TaskID: id, Name: "mill/" + id, Base: "main", BaseSHA: "abc"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordHookRun(ctx, "g1", id, store.HookRunData{Event: hook.EventPublish, Command: "open-pr", OutputTail: u}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestGoalGraphShowsPRNumbersOfMergeableAndPublishedTasks(t *testing.T) {
+	t.Parallel()
+	root := prGraphRepo(t, "https://github.com/o/r/pull/1650", "https://github.com/o/r/pull/7")
+	r := run(t, root, nil, "goal", "graph", "g1")
+	if r.code != ExitOK {
+		t.Fatalf("graph: %+v", r)
+	}
+	want := `◈ a  mergeable #1650
+◆ b  published #7
+○ c  pending
+3 tasks: 1 mergeable, 1 published, 1 pending
+`
+	if r.stdout != want {
+		t.Errorf("got:\n%s\nwant:\n%s", r.stdout, want)
+	}
+}
+
+func TestGoalGraphShowsPlainStatusWithoutPRNumber(t *testing.T) {
+	t.Parallel()
+	root := prGraphRepo(t, "", "https://github.com/o/r/pull/7/files")
+	r := run(t, root, nil, "goal", "graph", "g1")
+	if r.code != ExitOK {
+		t.Fatalf("graph: %+v", r)
+	}
+	if strings.Contains(r.stdout, "#") || !strings.Contains(r.stdout, "mergeable\n") || !strings.Contains(r.stdout, "published\n") {
+		t.Errorf("want plain statuses:\n%s", r.stdout)
 	}
 }

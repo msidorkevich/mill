@@ -24,6 +24,7 @@ import (
 	"github.com/msidorkevich/mill/internal/planner"
 	"github.com/msidorkevich/mill/internal/planview"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/prurl"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
@@ -951,6 +952,8 @@ type goalTask struct {
 	store.TaskSummary
 	LocalID   string   `json:"local_id"`
 	DependsOn []string `json:"depends_on"`
+	// PR is the task's PR number, "" when none; only `mill goal graph` reads it.
+	PR string `json:"-"`
 }
 
 func runGoalShow(ctx context.Context, env Env, args []string) int {
@@ -1152,7 +1155,7 @@ func loadGoalView(ctx context.Context, s *store.Store, id string) (goalView, err
 			local = append(local, l)
 		}
 		_, l := store.SplitTaskID(t.ID)
-		v.Tasks = append(v.Tasks, goalTask{TaskSummary: sumByID[t.ID], LocalID: l, DependsOn: local})
+		v.Tasks = append(v.Tasks, goalTask{TaskSummary: sumByID[t.ID], LocalID: l, DependsOn: local, PR: prurl.Number(t.PRURL)})
 	}
 	if v.FollowUps, err = s.GoalFollowUps(ctx, id); err != nil {
 		return v, err
