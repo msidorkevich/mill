@@ -54,8 +54,9 @@ type CombinedResult struct {
 	// they are not yet moved onto the base tip. Like Stopped it stays out of the JSON document.
 	LeftOut []LeftOutBranch `json:"-"`
 	// Deferred is why the check did not start, or stopped before a probe: the host was held
-	// (Options.Hold), or a ready branch was busy or moved when its probe began. Empty when it
-	// was not. Like Stopped it stays out of the JSON document.
+	// (Options.Hold), or a ready branch moved while a probe's gate was queued or ran, or was busy
+	// or moved once it ended. Empty when it was not. Like Stopped it stays out of the JSON
+	// document.
 	Deferred string `json:"-"`
 }
 
@@ -66,12 +67,13 @@ type LeftOutBranch struct {
 }
 
 // errCombinedStopped stops the search when a ready branch merged during the check: found
-// between probes by stopIfMerged, or while a probe's gate runs by its merge watcher, which
-// then cancels the gate's commands.
+// between probes by stopIfMerged, or while a probe's gate is queued or runs by its watcher
+// (watchMerges), which then ends the gate.
 var errCombinedStopped = errors.New("combined check stopped: a ready branch merged during the check")
 
-// errCombinedMoved stops the search when a probe, once its gate ended and it claims its
-// branches, finds one of them busy or moved since the check began; res.Deferred says which.
+// errCombinedMoved stops the search when a ready branch moved since the check began: found by
+// the watcher while a probe's gate is queued or runs, or by the probe once its gate ended and it
+// claims its branches, which also finds a busy one. res.Deferred says which.
 var errCombinedMoved = errors.New("combined check stopped: a ready branch changed during its probe")
 
 // errCombinedHeld stops the search when Options.Hold reports the host held before a probe.
@@ -477,7 +479,7 @@ func (c *combined) step(ctx context.Context, branches []readyBranch) (probeResul
 		note = noteRerunGreen
 	case p.red:
 		if err := c.runBase(ctx); err != nil {
-			if errors.Is(err, errCombinedStopped) || errors.Is(err, errCombinedHeld) {
+			if errors.Is(err, errCombinedStopped) || errors.Is(err, errCombinedMoved) || errors.Is(err, errCombinedHeld) {
 				c.record(n, branchIDs(branches), true, "")
 			}
 			return p, err
@@ -584,21 +586,44 @@ func (c *combined) heldNow() (string, bool) {
 	return c.Hold()
 }
 
-// minMergeWatchInterval is how often, at most, a probe's merge watcher checks when
-// MergeRecheckInterval is negative, so that it never busy-loops.
-const minMergeWatchInterval = 10 * time.Millisecond
+// minMergeWatchInterval is how often, at most, a probe's watcher checks when
+// MergeRecheckInterval is negative, so that it never busy-loops; maxMergeWatchInterval is how
+// often, at least, it reads the ready branches from the store, however rarely it fetches.
+const (
+	minMergeWatchInterval = 10 * time.Millisecond
+	maxMergeWatchInterval = 2 * time.Second
+)
 
-// mergeWatch is the outcome of a probe's merge watcher: the ready tasks that merged during the
-// probe, or the error of a failed check.
+// mergeWatch is the outcome of a probe's watcher: why a ready branch counts as moved
+// (branchMoved), the ready tasks that merged during the probe, or the error of a failed check.
 type mergeWatch struct {
+	moved  string
 	merged []string
 	err    error
 }
 
-// watchMerges checks every MergeRecheckInterval, with mergedReady, whether a ready branch merged
-// while a probe's gate runs. When one merged, or the check failed, it calls cancel, which stops
-// the gate's commands, and ends. The returned stop ends the watcher, waits for it and returns
-// its outcome, which is empty when nothing merged and no check failed.
+// found reports whether the watcher ended the gate.
+func (w mergeWatch) found() bool {
+	return w.moved != "" || len(w.merged) > 0 || w.err != nil
+}
+
+// reason is why the gate the watcher ended was stopped, as the outcome of its command.
+func (w mergeWatch) reason() string {
+	switch {
+	case w.err != nil:
+		return "the combined check failed while its probe was queued or ran"
+	case w.moved != "":
+		return "the combined check stopped: " + w.moved
+	}
+	return "the combined check stopped: a ready branch merged during the check"
+}
+
+// watchMerges checks on every tick, while a probe's gate is queued or runs, whether a ready
+// branch moved (branchMoved, read from the store) and then whether one merged (mergedReady,
+// which fetches at most once per MergeRecheckInterval). When one did, or a check failed, it
+// calls cancel, which ends the gate, and ends. It ticks every MergeRecheckInterval, and at least
+// every maxMergeWatchInterval. The returned stop ends the watcher, waits for it and returns its
+// outcome, which is empty when nothing moved or merged and no check failed.
 //
 // stop does not cancel a check in progress: it waits for it. A fetch killed by a signal can
 // leave a ref's .lock file behind, which makes every later fetch of the repository fail. Only
@@ -611,6 +636,7 @@ func (c *combined) watchMerges(ctx context.Context, cancel context.CancelFunc) (
 	case interval < minMergeWatchInterval:
 		interval = minMergeWatchInterval
 	}
+	interval = min(interval, maxMergeWatchInterval)
 	quit := make(chan struct{})
 	var w mergeWatch
 	done := make(chan struct{})
@@ -626,12 +652,16 @@ func (c *combined) watchMerges(ctx context.Context, cancel context.CancelFunc) (
 				return
 			case <-t.C:
 			}
-			merged, err := c.mergedReady(ctx)
-			if err != nil && ctx.Err() != nil {
+			var found mergeWatch
+			found.moved, found.err = c.movedReady(ctx)
+			if !found.found() {
+				found.merged, found.err = c.mergedReady(ctx)
+			}
+			if found.err != nil && ctx.Err() != nil {
 				return // the check was interrupted while it ran
 			}
-			if err != nil || len(merged) > 0 {
-				w = mergeWatch{merged: merged, err: err}
+			if found.found() {
+				w = found
 				cancel()
 				return
 			}
@@ -642,6 +672,33 @@ func (c *combined) watchMerges(ctx context.Context, cancel context.CancelFunc) (
 		<-done
 		return w
 	}
+}
+
+// movedReady returns why the first ready branch, in merge order, that moved since the check
+// began counts as moved (branchMoved); "" when none did.
+func (c *combined) movedReady(ctx context.Context) (string, error) {
+	for _, r := range c.ready {
+		if reason, err := c.branchMoved(ctx, r); err != nil || reason != "" {
+			return reason, err
+		}
+	}
+	return "", nil
+}
+
+// branchMoved reads r's branch again and returns why it is not the one the check began with: it
+// is gone, or its head or base changed. It returns "" when it is the same.
+func (c *combined) branchMoved(ctx context.Context, r readyBranch) (string, error) {
+	br, err := c.Store.GetBranch(ctx, r.task.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Sprintf("%s lost its branch during its probe", r.task.ID), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("combined check: read the branch of %s again: %w", r.task.ID, err)
+	}
+	if br.HeadSHA != r.br.HeadSHA || br.Base != r.br.Base || br.BaseSHA != r.br.BaseSHA {
+		return fmt.Sprintf("%s moved during its probe", r.task.ID), nil
+	}
+	return "", nil
 }
 
 // combinedNow is the check's clock: o.Now, or time.Now.
@@ -721,15 +778,12 @@ func (c *combined) claimProbe(ctx context.Context, branches []readyBranch) error
 		}
 	}
 	for _, r := range branches {
-		br, err := c.Store.GetBranch(ctx, r.task.ID)
-		if errors.Is(err, store.ErrNotFound) {
-			return c.moved(fmt.Sprintf("%s lost its branch during its probe", r.task.ID))
-		}
+		reason, err := c.branchMoved(ctx, r)
 		if err != nil {
-			return fmt.Errorf("combined check: read the branch of %s again: %w", r.task.ID, err)
+			return err
 		}
-		if br.HeadSHA != r.br.HeadSHA || br.Base != r.br.Base || br.BaseSHA != r.br.BaseSHA {
-			return c.moved(fmt.Sprintf("%s moved during its probe", r.task.ID))
+		if reason != "" {
+			return c.moved(reason)
 		}
 	}
 	return nil
@@ -946,8 +1000,9 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (p probeRe
 			Commit: commit, Root: c.Paths.Root,
 			Cmds:        strx.NonEmpty(append([]string{c.Cfg.CheckCmd}, checks...)),
 			Fingerprint: store.GateFingerprint(c.Cfg.CheckCmd, checks, c.Cfg.GateEnv, c.Cfg.TestReports),
-			Label:       "combined check",
+			Label:       gatecmd.CombinedLabel,
 			LogDir:      filepath.Join(c.logDir, fmt.Sprintf("probe-%d", c.n)),
+			Branches:    ids,
 		}
 		if g, err = c.gate(ctx, in); err != nil {
 			return probeResult{}, err
@@ -1010,7 +1065,8 @@ func (c *combined) dropRefs(ctx context.Context) error {
 // gate runs the gate of in, the current probe's merge, and returns its result, the first run's
 // failing commands kept. With QueueWork it queues a gate command (priority 1) and waits for it,
 // otherwise it runs it at once through gatecmd.RunSpec. While it waits or runs, a ready branch
-// that merges stops the check with errCombinedStopped; a queued command is then ended skipped.
+// that merges stops the check with errCombinedStopped and one that moves with errCombinedMoved.
+// However the check stops, its command is then ended skipped (abandon), queued or running.
 func (c *combined) gate(ctx context.Context, in gatecmd.Input) (gate.Result, error) {
 	gctx, gcancel := context.WithCancel(ctx)
 	defer gcancel()
@@ -1048,12 +1104,15 @@ func (c *combined) gate(ctx context.Context, in gatecmd.Input) (gate.Result, err
 		g = out.Result
 	}
 	w := stop()
-	if ctx.Err() == nil && (w.err != nil || len(w.merged) > 0) {
-		if aerr := c.abandon(ctx, id, "the combined check stopped: a ready branch merged during the check"); aerr != nil {
+	if ctx.Err() == nil && w.found() {
+		if aerr := c.abandon(ctx, id, w.reason()); aerr != nil {
 			return gate.Result{}, errors.Join(w.err, aerr)
 		}
 		if w.err != nil {
 			return gate.Result{}, w.err
+		}
+		if w.moved != "" {
+			return gate.Result{}, c.moved(w.moved)
 		}
 		c.res.Stopped = w.merged
 		return gate.Result{}, errCombinedStopped
@@ -1063,7 +1122,8 @@ func (c *combined) gate(ctx context.Context, in gatecmd.Input) (gate.Result, err
 		return gate.Result{}, errors.Join(fmt.Errorf("combined check interrupted: %w", ctx.Err()), aerr)
 	}
 	if err != nil {
-		return gate.Result{}, fmt.Errorf("combined check: %w", err)
+		aerr := c.abandon(ctx, id, "the combined check failed while it waited for the gate")
+		return gate.Result{}, errors.Join(fmt.Errorf("combined check: %w", err), aerr)
 	}
 	return g, nil
 }
@@ -1087,18 +1147,33 @@ func (c *combined) await(ctx context.Context, id int64) (gate.Result, error) {
 	return g, nil
 }
 
-// abandon ends the probe's queued gate command id skipped for reason; id 0 (none queued) and a
-// command an executor took up already are left alone.
+// abandon ends the probe's gate command id skipped for reason, also when ctx is done: a queued
+// one never runs, and the executor of a running one stops its processes. Id 0 (none queued) and
+// a command that has ended are left alone. So is one the probe only joined, as its tree was
+// being gated already (gatecmd.Queue): it gates a task, which still needs its result.
 func (c *combined) abandon(ctx context.Context, id int64, reason string) error {
 	if id == 0 {
 		return nil
 	}
-	ok, err := c.Store.AbandonCommand(context.WithoutCancel(ctx), id, reason, combinedNow(c.Options))
+	ctx = context.WithoutCancel(ctx)
+	cmd, err := c.Store.CommandByID(ctx, id)
+	if err != nil {
+		return fmt.Errorf("combined check: stop gate command %d of probe %d: %w", id, c.n, err)
+	}
+	if _, probe := gatecmd.CombinedProbe(cmd); !probe {
+		c.logf("combined check: probe %d: gate command %d is not the check's own; left alone", c.n, id)
+		return nil
+	}
+	ok, err := c.Store.StopCommand(ctx, id, reason, combinedNow(c.Options))
 	if err != nil {
 		return fmt.Errorf("combined check: %w", err)
 	}
 	if ok {
-		c.logf("combined check: probe %d: gate command %d skipped", c.n, id)
+		did := "skipped"
+		if cmd.State == store.CommandRunning {
+			did = "stopped"
+		}
+		c.logf("combined check: probe %d: gate command %d %s: %s", c.n, id, did, reason)
 	}
 	return nil
 }
