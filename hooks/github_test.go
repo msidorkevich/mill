@@ -78,7 +78,7 @@ type ghServer struct {
 	// an entry is ready and MERGEABLE.
 	gqlPRs map[int]map[string]any
 	// workflowRuns are the Actions workflow runs served to GET actions/runs, filtered by the
-	// head_sha query; rerunStatus, when set, answers each rerun-failed-jobs POST with this code.
+	// head_sha query; rerunStatus, when set, answers each rerun POST with this code.
 	workflowRuns []map[string]any
 	rerunStatus  int
 	// workflowRunsStatus, when set, answers GET actions/runs with this code.
@@ -181,7 +181,7 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 			jobs = map[string]any{"total_count": 0, "jobs": []map[string]any{}}
 		}
 		reply(http.StatusOK, jobs)
-	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, repoPath+"/actions/runs/") && strings.HasSuffix(r.URL.Path, "/rerun-failed-jobs"):
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, repoPath+"/actions/runs/") && (strings.HasSuffix(r.URL.Path, "/rerun-failed-jobs") || strings.HasSuffix(r.URL.Path, "/rerun")):
 		if s.rerunStatus != 0 {
 			reply(s.rerunStatus, map[string]string{"message": "Resource not accessible by personal access token"})
 			return
@@ -2135,11 +2135,11 @@ func TestGitHubHookStaleWarnsWhenStatusRefused(t *testing.T) {
 	}
 }
 
-// ghRerunPosts returns the paths of the recorded rerun-failed-jobs POSTs.
+// ghRerunPosts returns the paths of the recorded rerun and rerun-failed-jobs POSTs.
 func ghRerunPosts(s *ghServer) []string {
 	var out []string
 	for _, r := range s.ghOnly(http.MethodPost) {
-		if strings.HasSuffix(r.Path, "/rerun-failed-jobs") {
+		if strings.HasSuffix(r.Path, "/rerun-failed-jobs") || strings.HasSuffix(r.Path, "/rerun") {
 			out = append(out, r.Path)
 		}
 	}
@@ -2209,7 +2209,7 @@ func TestGitHubHookRerunForbiddenNamesActionsPermission(t *testing.T) {
 	}
 }
 
-func TestGitHubHookRerunReRunsCancelledRun(t *testing.T) {
+func TestGitHubCancelledRunIsReRunWholeAndFailedRunByItsJobs(t *testing.T) {
 	ghRequireTools(t)
 	s := ghNewServer(t, "acme", "widgets")
 	s.ghLocked(func() {
@@ -2219,7 +2219,7 @@ func TestGitHubHookRerunReRunsCancelledRun(t *testing.T) {
 	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "rerun"}), ghEnv(s)...)
 	ghExpectSuccess(t, res, "https://github.example/acme/widgets/pull/7")
 	want := []string{
-		"/repos/acme/widgets/actions/runs/41/rerun-failed-jobs",
+		"/repos/acme/widgets/actions/runs/41/rerun",
 		"/repos/acme/widgets/actions/runs/43/rerun-failed-jobs",
 	}
 	if got := ghRerunPosts(s); !slices.Equal(got, want) {
@@ -2911,42 +2911,162 @@ func ghWorkflowRun(id, wf, suite int, created string) map[string]any {
 		"event": "pull_request", "status": "completed", "conclusion": "success", "created_at": created}
 }
 
-func TestGhStatusCancelledUnexpandedMatrixJobDoesNotKeepPending(t *testing.T) {
+// ghWantCancelledRun fails unless doc is pending and has exactly one check of the workflow path,
+// pending, linking to url and marked with mark.
+func ghWantCancelledRun(t *testing.T, doc hook.Status, path, url, mark string) {
+	t.Helper()
+	var got []hook.StatusCheck
+	for _, c := range doc.Checks {
+		if c.Name == path {
+			got = append(got, c)
+		}
+	}
+	if doc.State != "pending" || len(got) != 1 || got[0].State != "pending" || got[0].URL != url || got[0].Cancelled != mark {
+		t.Fatalf("state = %q, checks = %+v, want pending with one check %s (url %s, cancelled %q)", doc.State, doc.Checks, path, url, mark)
+	}
+}
+
+// ghParsedStatus runs the status event, with extra fields in its input, and parses the answer.
+func ghParsedStatus(t *testing.T, s *ghServer, event string, extra map[string]any) hook.Status {
+	t.Helper()
+	input := map[string]any{"event": event}
+	for k, v := range extra {
+		input[k] = v
+	}
+	res := ghRunHook(t, t.TempDir(), ghInput(t, input), ghEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
+	}
+	st, err := hook.ParseStatus([]byte(res.Stdout))
+	if err != nil {
+		t.Fatalf("ParseStatus: %v\n%s", err, res.Stdout)
+	}
+	return st
+}
+
+const (
+	ghCIPath = ".github/workflows/ci.yml"
+	ghCIRun  = "https://github.example/acme/widgets/actions/runs/700"
+)
+
+func TestGitHubCancelledRunWithNewerGreenRunIsOneMarkedCheck(t *testing.T) {
 	ghRequireTools(t)
 	s := ghNewServer(t, "acme", "widgets")
 	ghCancelledUnexpandedMatrix(t, s)
-	doc := ghRunStatus(t, s)
-	if doc.State != "success" {
-		t.Fatalf("state = %q, want success (checks %+v)", doc.State, doc.Checks)
+	doc := ghParsedStatus(t, s, "status", nil)
+	ghWantCancelledRun(t, doc, ghCIPath, ghCIRun, hook.CancelledRun)
+	var names []string
+	for _, c := range doc.Checks {
+		names = append(names, c.Name)
 	}
-	names := ghCheckNames(doc)
 	slices.Sort(names)
-	if want := []string{"check (macos-latest)", "check (ubuntu-latest)", "scope"}; !slices.Equal(names, want) {
+	if want := []string{ghCIPath, "check (macos-latest)", "check (ubuntu-latest)", "scope"}; !slices.Equal(names, want) {
 		t.Fatalf("checks = %v, want %v", names, want)
 	}
+}
+
+// ghCancelledAndGreen serves a cancelled run 700 of the ci workflow, whose lint job was
+// cancelled, and a newer green run 701 of it. The jobs match their run by check suite.
+func ghCancelledAndGreen(s *ghServer) {
+	old := ghWorkflowRun(700, 42, 500, "2026-12-01T10:00:00Z")
+	old["conclusion"], old["path"], old["html_url"] = "cancelled", ghCIPath, ghCIRun
+	s.checkRuns = []map[string]any{ghCancelledRun(21, "lint", 500), ghGreenRun(2, "test", 501)}
+	s.workflowRuns = []map[string]any{old, ghWorkflowRun(701, 42, 501, "2026-12-01T10:01:00Z")}
+}
+
+func TestGitHubCancelledRunIsUnmarkedWhileAnotherRunIsActive(t *testing.T) {
+	ghRequireTools(t)
+	for _, status := range []string{"queued", "in_progress"} {
+		t.Run(status, func(t *testing.T) {
+			s := ghNewServer(t, "acme", "widgets")
+			s.ghLocked(func() {
+				ghCancelledAndGreen(s)
+				s.workflowRuns[1]["status"] = status
+				delete(s.workflowRuns[1], "conclusion")
+			})
+			doc := ghParsedStatus(t, s, "status", nil)
+			ghWantCancelledRun(t, doc, ghCIPath, ghCIRun, "")
+			if len(doc.Checks) != 2 {
+				t.Fatalf("checks = %+v, want test and the workflow", doc.Checks)
+			}
+		})
+	}
+}
+
+func TestGitHubCancelledRunReRunToSuccessLeavesNoMark(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() { ghCancelledAndGreen(s) })
+	ghWantCancelledRun(t, ghParsedStatus(t, s, "status", nil), ghCIPath, ghCIRun, hook.CancelledRun)
+	s.ghLocked(func() {
+		s.workflowRuns[0]["conclusion"] = "success"
+		s.checkRuns = []map[string]any{ghGreenRun(22, "lint", 500), ghGreenRun(2, "test", 501)}
+	})
+	doc := ghParsedStatus(t, s, "status", nil)
+	if doc.State != "success" || len(doc.Checks) != 2 {
+		t.Fatalf("state = %q, checks = %+v, want success of lint and test", doc.State, doc.Checks)
+	}
 	for _, c := range doc.Checks {
-		if c.State != "success" {
-			t.Fatalf("check %+v, want success", c)
+		if c.Cancelled != "" {
+			t.Fatalf("check %+v, want no mark", c)
 		}
 	}
 }
 
-func TestGhStatusCancelledRunOfSupersededWorkflowRunIsDropped(t *testing.T) {
+func TestGitHubCancelledRunWithoutRunnerStaysNoRunner(t *testing.T) {
 	ghRequireTools(t)
 	s := ghNewServer(t, "acme", "widgets")
 	s.ghLocked(func() {
-		s.checkRuns = []map[string]any{ghCancelledRun(1, "lint", 500), ghGreenRun(2, "test", 501)}
-		s.workflowRuns = []map[string]any{
-			ghWorkflowRun(700, 42, 500, "2026-12-01T10:00:00Z"),
-			ghWorkflowRun(701, 42, 501, "2026-12-01T10:01:00Z"),
-		}
+		ghCancelledAndGreen(s)
+		s.annotations = ghReadAnnotations(t, "status-cancelled-no-runner", 21)
 	})
-	doc := ghRunStatus(t, s)
-	if doc.State != "success" {
-		t.Fatalf("state = %q, want success (checks %+v)", doc.State, doc.Checks)
+	doc := ghParsedStatus(t, s, "status", nil)
+	ghWantCancelledRun(t, doc, "lint", "", hook.CancelledNoRunner)
+	if len(doc.Checks) != 2 {
+		t.Fatalf("checks = %+v, want only lint and test", doc.Checks)
 	}
-	if names := ghCheckNames(doc); !slices.Equal(names, []string{"test"}) {
-		t.Fatalf("checks = %v, want only test", names)
+}
+
+func TestGitHubCancelledRunIsNotReportedForBaseStatusOrCIProbe(t *testing.T) {
+	ghRequireTools(t)
+	for _, tc := range []struct {
+		name, event string
+		extra       map[string]any
+	}{
+		{"base-status", "base-status", nil},
+		{"ci probe", "status", map[string]any{"ci_probe": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := ghNewServer(t, "acme", "widgets")
+			s.ghLocked(func() { ghCancelledAndGreen(s) })
+			doc := ghParsedStatus(t, s, tc.event, tc.extra)
+			if doc.State != "success" || len(doc.Checks) != 1 || doc.Checks[0].Name != "test" {
+				t.Fatalf("state = %q, checks = %+v, want success of test only", doc.State, doc.Checks)
+			}
+		})
+	}
+}
+
+func TestGitHubCancelledRunMatchedByDetailsURLListsNewestRunOfTheWorkflow(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		var runs, checks []map[string]any
+		for i, id := range []int{700, 701} {
+			run := ghWorkflowRun(id, 42, 500+i, fmt.Sprintf("2026-12-01T10:0%d:00Z", i))
+			run["conclusion"], run["path"] = "cancelled", ghCIPath
+			run["html_url"] = fmt.Sprintf("https://github.example/acme/widgets/actions/runs/%d", id)
+			runs = append(runs, run)
+			check := ghCancelledRun(1+i, fmt.Sprintf("lint %d", i), 900)
+			check["details_url"] = fmt.Sprintf("https://github.example/acme/widgets/actions/runs/%d/job/%d", id, 1+i)
+			checks = append(checks, check)
+		}
+		s.workflowRuns, s.checkRuns = runs, checks
+	})
+	doc := ghParsedStatus(t, s, "status", nil)
+	ghWantCancelledRun(t, doc, ghCIPath, "https://github.example/acme/widgets/actions/runs/701", hook.CancelledRun)
+	if len(doc.Checks) != 1 {
+		t.Fatalf("checks = %+v, want the workflow only", doc.Checks)
 	}
 }
 
