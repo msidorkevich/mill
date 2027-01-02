@@ -64,6 +64,49 @@ func TestRunWatchedGoalsListsUnlandedGoalsWithReadyTasks(t *testing.T) {
 	}
 }
 
+func TestWatchedGoalsCountKeeperWorkButNotTheAgentsOfAnAttempt(t *testing.T) {
+	t.Parallel()
+	root, _ := waSetupTwoGoals(t)
+	ctx := context.Background()
+	s := openTestStore(t, root)
+	watched := func() []string {
+		t.Helper()
+		var out []string
+		for name, list := range map[string]func(context.Context, *store.Store) ([]store.Goal, error){
+			"keep": watchedGoals, "run": runWatchedGoals,
+		} {
+			goals, err := list(ctx, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, g := range goals {
+				ids = append(ids, g.ID)
+			}
+			if out != nil && !slices.Equal(ids, out) {
+				t.Fatalf("watched goals of %s = %v, of the other = %v", name, ids, out)
+			}
+			out = ids
+		}
+		return out
+	}
+	queue := func(kind, task string) {
+		t.Helper()
+		if _, _, err := s.QueueCommand(ctx, store.QueueSpec{Kind: kind, TaskID: task, Reason: "test"}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// g1 is approved and not run: an attempt of it queues an agent command.
+	queue(store.CommandAgent, "g1/a")
+	if got, want := watched(), []string{"g2", "g3"}; !slices.Equal(got, want) {
+		t.Errorf("watched goals with an attempt's agent queued on g1 = %v, want %v", got, want)
+	}
+	queue(store.CommandCIFix, "g1/b")
+	if got, want := watched(), []string{"g1", "g2", "g3"}; !slices.Equal(got, want) {
+		t.Errorf("watched goals with keeper work queued on g1 = %v, want %v", got, want)
+	}
+}
+
 func TestRunWatchRecordStopsWhenLanded(t *testing.T) {
 	t.Parallel()
 	root, bare := rwRepo(t, "")
