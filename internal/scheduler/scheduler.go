@@ -267,8 +267,7 @@ func (s *Scheduler) logf(format string, a ...any) {
 	io.WriteString(s.Out, line)
 }
 
-// agentSlots are the run's max_parallel agent slots. Each running agent command and ci-fix
-// command holds one.
+// agentSlots are the run's max_parallel agent slots. Each running agent command holds one.
 type agentSlots struct {
 	mu   sync.Mutex
 	max  int
@@ -361,6 +360,9 @@ type finished struct {
 	// agent, when set, is the agent command whose attempt ended (id, out and work are unused);
 	// err is what Desk.Execute returned.
 	agent *store.Command
+	// agentRunner is the runner of agent; agentPaused is set when it was paused as agent ended.
+	agentRunner string
+	agentPaused bool
 	// interrupted is set when the keeper work's run failed after the run's context ended.
 	interrupted bool
 	// outcome is the keeper work item's outcome (OutcomeRunner), recorded when it ends done.
@@ -468,7 +470,7 @@ func runsGates(kw Commands) bool {
 
 // CommandTracker is implemented by a Command that records when a claimed item starts
 // its work and what it waits on before then. A run claims through ClaimPending instead of
-// Claim, so an item's running time does not count while it waits for an agent slot; Waiting
+// Claim, so an item's running time does not count while it waits for a gate slot; Waiting
 // records what a waiting item waits on whenever that changes, and Start records its start
 // right before its run begins, also for an item that starts at once.
 type CommandTracker interface {
@@ -600,9 +602,16 @@ type runState struct {
 	// agentsWaiting is set when the latest poll left an agent command with a job at the desk
 	// queued: what it waits on may end without a signal.
 	agentsWaiting bool
-	// keeperWait are ci-fix items claimed while no agent slot was free, oldest first: running
-	// in the store under this run, each starts once a poll finds a slot for it. They do not
-	// count in flight and hold back no other item. When the run ends they go back to queued.
+	// runnerHeld are the tasks with an attempt the latest poll left queued for its runner (see
+	// runnerHoldNote).
+	runnerHeld map[string]bool
+	// meetLimit is set when only the limit of a runner keeps the run from ending (see
+	// limitStalled): the attempts it held start all the same, and no more ci-fix command does.
+	meetLimit bool
+	// keeperWait are commands claimed while there was no room in flight or no gate slot for
+	// them, oldest first: running in the store under this run, each starts once a poll finds
+	// room for it. They do not count in flight and hold back no other item. When the run ends
+	// they go back to queued.
 	keeperWait []store.Command
 	// keeperNotes are the waiting notes last recorded (CommandTracker.Waiting) for the
 	// items in keeperWait, by id.
@@ -777,6 +786,20 @@ func (st *runState) waitFull() (finished, bool) {
 // active is the number of tasks, keeper work items and agent commands started and not yet
 // finished, whatever their phase.
 func (st *runState) active() int { return len(st.running) + len(st.keeper) + len(st.agents) }
+
+// limitStalled reports whether all that is active are keeper items whose attempts wait for a
+// limited runner: nothing ends until the run has waited for the reset or lets them start.
+func (st *runState) limitStalled() bool {
+	if st.meetLimit || len(st.limits) == 0 || len(st.keeper) == 0 || len(st.running)+len(st.agents) > 0 {
+		return false
+	}
+	for _, w := range st.keeper {
+		if w.Kind == store.CommandGate || !st.runnerHeld[w.TaskID] {
+			return false
+		}
+	}
+	return true
+}
 
 // holding reports whether some runner is limited or logged out.
 func (st *runState) holding() bool { return len(st.limits) > 0 || len(st.auth) > 0 }
@@ -1104,6 +1127,18 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions, desk *agentcmd.Desk) 
 			}
 			continue
 		}
+		if loopErr == nil && ctx.Err() == nil && st.host == nil && st.unreach == nil && st.limitStalled() {
+			if name, ok := s.nextReset(st); ok && o.WaitOnLimit {
+				if err := s.waitForLimit(ctx, bg, st, name); err != nil && ctx.Err() == nil {
+					loopErr = err
+				}
+				continue
+			}
+			// The run does not wait for the reset: the attempts start, meet the limit themselves
+			// and end their commands, and then the run ends.
+			st.meetLimit = true
+			continue
+		}
 		var f finished
 		if loopErr == nil && ctx.Err() == nil && (st.inFlight() < s.maxInFlight() || s.Limits != nil || st.gateRunning() || st.agentsWaiting) {
 			// There is room: new work found by the next poll could start before a task ends. With
@@ -1136,7 +1171,7 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions, desk *agentcmd.Desk) 
 			loopErr = errors.Join(loopErr, err)
 		}
 	}
-	// Items still waiting for a slot or for room never started: they go back to the queue, so
+	// Items still waiting for a gate slot or for room never started: they go back to the queue, so
 	// the next claim of this or another process takes them up.
 	for _, w := range st.keeperWait {
 		if err := s.Store.RequeueCommand(bg, w.ID); err != nil {
@@ -1406,6 +1441,10 @@ func (s *Scheduler) waitOrPoll(ctx context.Context, done <-chan finished, wake, 
 // finish records a task that ended and releases its claim.
 func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 	if f.agent != nil {
+		if _, ok := st.running[f.agent.TaskID]; !ok && f.agentPaused {
+			// No task outcome tells the run of a login a keeper item's agent found expired.
+			s.loggedOut(st, f.agentRunner)
+		}
 		return s.finishAgent(bg, st, *f.agent, f.err)
 	}
 	// The run that ended may have made its task done and it may be reopened before a poll
@@ -1430,12 +1469,7 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 		s.logf("%s: mill error: %v", f.id, f.err)
 	}
 	if f.out.AuthExpired {
-		// The runner is already paused at the desk; the run now only waits for the
-		// tasks still running.
-		if !st.auth[f.out.AuthRunner] {
-			st.auth[f.out.AuthRunner] = true
-			s.logf("%s runner: login rejected; starting no more agents on it, waiting for running tasks to finish", f.out.AuthRunner)
-		}
+		s.loggedOut(st, f.out.AuthRunner)
 	}
 	if f.out.RateLimited {
 		h := st.limits[f.out.LimitRunner]
@@ -1617,12 +1651,6 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	if err := s.startAgents(ctx, bg, st); err != nil {
 		return false, err
 	}
-	// A ci-fix item waiting for an agent slot takes the next one that frees: no task starts
-	// while it waits, so the room in flight it needs is left too.
-	ciFirst, err := s.ciFixFirst(bg, st)
-	if err != nil {
-		return false, err
-	}
 	status := map[string]string{}
 	for _, t := range sch.Tasks {
 		status[t.ID] = t.Status
@@ -1766,8 +1794,6 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		var w store.Wait
 		if glob, with := overlapsRunning(t, st.running); with != "" {
 			w = store.Wait{Kind: store.WaitTask, Tasks: []string{with}, Detail: glob}
-		} else if ciFirst != "" {
-			w = store.Wait{Kind: store.WaitTask, Tasks: []string{ciFirst}, For: store.WaitForCIFix}
 		} else if n := s.maxInFlight(); st.inFlight() >= n {
 			w = store.Wait{Kind: store.WaitSlot, Ref: store.WaitSlotInFlight, Limit: n}
 			if b := s.batteryAgents; b > 0 {
@@ -2081,41 +2107,33 @@ func critPathOrder(sch store.Schedule, status map[string]string, fixGoals map[st
 
 // Slot classes of commands: what a command needs besides room in flight to start.
 const (
-	classAgent  = "agent"   // ci-fix: an agent slot under max_parallel
 	classGate   = "gate"    // gate: a machine-wide gate slot under max_parallel_gates
-	classNoSlot = "no-slot" // retry-held: nothing more
+	classNoSlot = "no-slot" // ci-fix and retry-held: nothing more; their attempts take agent slots
 )
 
 // commandClass returns the slot class of a command of kind.
 func commandClass(kind string) string {
-	switch kind {
-	case store.CommandCIFix:
-		return classAgent
-	case store.CommandGate:
+	if kind == store.CommandGate {
 		return classGate
 	}
 	return classNoSlot
 }
 
-// commandRoom is what startCommands took for the command it claims next: an agent slot, a
-// gate slot (gate, its release) or neither.
+// commandRoom is what startCommands took for the command it claims next: a gate slot (gate, its
+// release) or nothing.
 type commandRoom struct {
-	agent bool
-	gate  func() error
+	gate func() error
 }
 
-// give gives back what r holds; the agent slot when agent is set, the gate slot when gate is.
-func (s *Scheduler) give(st *runState, r *commandRoom, agent, gate bool) error {
-	if agent && r.agent {
-		st.slots.untake()
-		r.agent = false
+// give gives back what r holds.
+func (r *commandRoom) give() error {
+	if r.gate == nil {
+		return nil
 	}
-	if gate && r.gate != nil {
-		rel := r.gate
-		r.gate = nil
-		if err := rel(); err != nil {
-			return fmt.Errorf("release a gate slot taken for a command: %w", err)
-		}
+	rel := r.gate
+	r.gate = nil
+	if err := rel(); err != nil {
+		return fmt.Errorf("release a gate slot taken for a command: %w", err)
 	}
 	return nil
 }
@@ -2123,9 +2141,10 @@ func (s *Scheduler) give(st *runState, r *commandRoom, agent, gate bool) error {
 // startCommands is the command executor of the run. Each poll it starts every command it
 // can, each on its own goroutine, and never waits for one to start another. A command needs
 // room in flight (under max_in_flight; a gate command of a task the run has in flight needs
-// none) and room in its slot class: a ci-fix command an agent slot, a gate command a gate
-// slot (store.TryGateSlot under max_parallel_gates, with store.KeeperGatePriority for a
-// verified or published task), a retry-held command nothing more.
+// none) and room in its slot class: a gate command a gate slot (store.TryGateSlot under
+// max_parallel_gates, with store.KeeperGatePriority for a verified or published task), a ci-fix
+// or retry-held command nothing more. The attempts of those two are agent commands, each of
+// which takes an agent slot of its own (startAgents).
 //
 // Commands claimed earlier and still waiting for room (st.keeperWait, running in the store
 // under this run) start first, oldest first. Then, with a KindClaimer, the room of each class
@@ -2183,7 +2202,7 @@ func (s *Scheduler) startCommands(ctx context.Context, bg context.Context, st *r
 			w, ok, err = kw.Claim(bg)
 		}
 		if err != nil || !ok {
-			gerr := s.give(st, &r, true, true)
+			gerr := r.give()
 			if err != nil {
 				return errors.Join(fmt.Errorf("claim a command: %w", err), gerr)
 			}
@@ -2193,11 +2212,13 @@ func (s *Scheduler) startCommands(ctx context.Context, bg context.Context, st *r
 			break
 		}
 		class := commandClass(w.Kind)
-		if err := s.give(st, &r, class != classAgent, class != classGate); err != nil {
-			return errors.Join(err, s.requeue(bg, w))
+		if class != classGate {
+			if err := r.give(); err != nil {
+				return errors.Join(err, s.requeue(bg, w))
+			}
 		}
-		if !filtered || !st.fits(w, s.maxInFlight()) || (class == classAgent && !r.agent) || (class == classGate && r.gate == nil) {
-			if err := s.give(st, &r, true, true); err != nil {
+		if !filtered || !st.fits(w, s.maxInFlight()) || (class == classGate && r.gate == nil) {
+			if err := r.give(); err != nil {
 				return errors.Join(err, s.requeue(bg, w))
 			}
 			nr, ok, err := s.takeRoom(bg, st, w)
@@ -2250,44 +2271,37 @@ func (s *Scheduler) takeRoom(bg context.Context, st *runState, w store.Command) 
 	if !st.fits(w, s.maxInFlight()) {
 		return commandRoom{}, false, nil
 	}
-	switch commandClass(w.Kind) {
-	case classAgent:
-		if st.heldRunner("") || st.pausedRunner("") || !st.slots.tryTake() {
-			return commandRoom{}, false, nil
-		}
-		return commandRoom{agent: true}, true, nil
-	case classGate:
-		pri, err := s.gatePriority(bg, w.TaskID)
-		if err != nil {
-			return commandRoom{}, false, err
-		}
-		rel, ok, err := s.Store.TryGateSlot(bg, store.GateHolder{TaskID: w.TaskID, PID: os.Getpid(), Priority: pri}, s.maxParallelGates())
-		if err != nil || !ok {
-			return commandRoom{}, false, err
-		}
-		return commandRoom{gate: rel}, true, nil
+	if commandClass(w.Kind) != classGate {
+		return commandRoom{}, true, nil
 	}
-	return commandRoom{}, true, nil
+	pri, err := s.gatePriority(bg, w.TaskID)
+	if err != nil {
+		return commandRoom{}, false, err
+	}
+	rel, ok, err := s.Store.TryGateSlot(bg, store.GateHolder{TaskID: w.TaskID, PID: os.Getpid(), Priority: pri}, s.maxParallelGates())
+	if err != nil || !ok {
+		return commandRoom{}, false, err
+	}
+	return commandRoom{gate: rel}, true, nil
 }
 
 // roomByClass takes the room of each slot class into r and returns the kinds of the classes
-// with room, for a filtered claim: ci-fix with an agent slot, gate with a gate slot (taken only
-// while a gate command is queued, for the holder priority of the queued gate commands' tasks)
-// and retry-held always; all of them only with room in flight, except that a
+// with room, for a filtered claim: gate with a gate slot (taken only while a gate command is
+// queued, for the holder priority of the queued gate commands' tasks), ci-fix (not once
+// st.meetLimit is set) and retry-held always; all of them only with room in flight, except that a
 // gate command of a task the run has in flight, or of a head that is done (headGate), needs none.
 func (s *Scheduler) roomByClass(bg context.Context, st *runState, r *commandRoom) ([]string, error) {
 	var kinds []string
 	room := st.inFlight() < s.maxInFlight()
 	if room {
-		if !st.heldRunner("") && !st.pausedRunner("") && st.slots.tryTake() {
-			r.agent = true
+		if !st.meetLimit {
 			kinds = append(kinds, store.CommandCIFix)
 		}
 		kinds = append(kinds, store.CommandRetryHeld)
 	}
 	ws, err := s.Store.CommandQueue(bg)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("read the command queue: %w", err), s.give(st, r, true, false))
+		return nil, fmt.Errorf("read the command queue: %w", err)
 	}
 	var gateTask string
 	found, pri := false, 0
@@ -2300,7 +2314,7 @@ func (s *Scheduler) roomByClass(bg context.Context, st *runState, r *commandRoom
 		}
 		p, err := s.gatePriority(bg, w.TaskID)
 		if err != nil {
-			return nil, errors.Join(err, s.give(st, r, true, false))
+			return nil, err
 		}
 		if !found || p > pri {
 			gateTask, pri, found = w.TaskID, p, true
@@ -2311,7 +2325,7 @@ func (s *Scheduler) roomByClass(bg context.Context, st *runState, r *commandRoom
 	}
 	rel, ok, err := s.Store.TryGateSlot(bg, store.GateHolder{TaskID: gateTask, PID: os.Getpid(), Priority: pri}, s.maxParallelGates())
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("take a gate slot for a gate command: %w", err), s.give(st, r, true, false))
+		return nil, fmt.Errorf("take a gate slot for a gate command: %w", err)
 	}
 	if ok {
 		r.gate = rel
@@ -2339,10 +2353,7 @@ func (s *Scheduler) gatePriority(bg context.Context, taskID string) (int, error)
 
 // didNotStartFor names what claimed command w waits for.
 func didNotStartFor(w store.Command) string {
-	switch commandClass(w.Kind) {
-	case classAgent:
-		return "a free agent slot"
-	case classGate:
+	if commandClass(w.Kind) == classGate {
 		return "a free gate slot"
 	}
 	return "room in flight"
@@ -2353,100 +2364,12 @@ func didNotStart(w store.Command) string {
 	return "no " + strings.TrimPrefix(didNotStartFor(w), "a ") + " came free"
 }
 
-// commandWaitNote says what claimed command w waits on: a ci-fix command the agent slots
-// (keeperWaitNote), another the room in flight or the gate slots.
+// commandWaitNote says what claimed command w waits on: the room in flight or the gate slots.
 func (s *Scheduler) commandWaitNote(st *runState, w store.Command) string {
-	if commandClass(w.Kind) == classAgent {
-		return st.keeperWaitNote()
-	}
 	if !st.fits(w, s.maxInFlight()) {
 		return fmt.Sprintf("waiting for room in flight: max_in_flight %d is reached", s.maxInFlight())
 	}
 	return fmt.Sprintf("waiting for a gate slot: all %d are held", s.maxParallelGates())
-}
-
-// ciFixTakesSlot reports whether a claimed ci-fix command waits for nothing but an agent slot,
-// so that it takes the next free one before any queued attempt does.
-func (st *runState) ciFixTakesSlot(max int) bool {
-	if st.unreach != nil || st.host != nil || st.heldRunner("") || st.pausedRunner("") {
-		return false
-	}
-	return slices.ContainsFunc(st.keeperWait, func(w store.Command) bool {
-		return commandClass(w.Kind) == classAgent && st.fits(w, max)
-	})
-}
-
-// ciFixFirst returns the task of the ci-fix keeper item that takes the next free agent slot
-// before any task starts: the oldest one claimed and waiting for a slot (st.keeperWait) or,
-// while max_in_flight keeps startCommands from claiming, the oldest one queued in the store.
-// It returns "" when there is none, or when no slot could start the item anyway: no keeper
-// work starts in this poll, or its runner is limited, logged out or paused. Items that need
-// no agent slot are left out.
-func (s *Scheduler) ciFixFirst(bg context.Context, st *runState) (string, error) {
-	if st.o.Commands == nil || st.unreach != nil || st.host != nil || st.heldRunner("") || st.pausedRunner("") {
-		return "", nil
-	}
-	for _, w := range st.keeperWait {
-		if w.Kind == store.CommandCIFix {
-			return w.TaskID, nil
-		}
-	}
-	if st.inFlight() < s.maxInFlight() {
-		// startCommands claimed every item it could: one still queued cannot be claimed.
-		return "", nil
-	}
-	ws, err := s.Store.CommandQueue(bg)
-	if err != nil {
-		return "", fmt.Errorf("read the keeper work queue: %w", err)
-	}
-	for _, w := range ws {
-		if w.State == store.CommandQueued && w.Kind == store.CommandCIFix {
-			return w.TaskID, nil
-		}
-	}
-	return "", nil
-}
-
-// keeperWaitNote says what keeps a claimed ci-fix item from an agent slot: the held runners
-// when a runner is logged out or limited, otherwise the tasks whose agents run and the keeper
-// items holding the slots (and how many are held outside this run).
-func (st *runState) keeperWaitNote() string {
-	const head = "waiting for an agent slot: "
-	if st.heldRunner("") || st.pausedRunner("") {
-		var why []string
-		if names := st.authRunners(); len(names) > 0 {
-			why = append(why, runnerNames(names)+" logged out")
-		}
-		if names := st.limitedRunners(); len(names) > 0 {
-			why = append(why, runnerNames(names)+" rate limited")
-		}
-		if len(why) == 0 {
-			why = append(why, "agents are paused for an expired login")
-		}
-		return head + strings.Join(why, "; ")
-	}
-	var items []store.Command
-	for _, w := range st.keeper {
-		if w.Kind == store.CommandCIFix {
-			items = append(items, w)
-		}
-	}
-	slices.SortFunc(items, func(a, b store.Command) int { return cmp.Compare(a.ID, b.ID) })
-	var holders []string
-	for _, c := range st.agents {
-		holders = append(holders, c.TaskID)
-	}
-	slices.Sort(holders)
-	for _, w := range items {
-		holders = append(holders, "keeper "+w.Kind+" on "+w.TaskID)
-	}
-	if outside := st.slots.heldCount() - len(holders); outside > 0 {
-		holders = append(holders, fmt.Sprintf("%d outside this run", outside))
-	}
-	if len(holders) == 0 {
-		return head + "every slot is held"
-	}
-	return head + "held by " + strings.Join(holders, ", ")
 }
 
 // runnerNames names the runners for a waiting note: "runner a" or "runners a, b", "" read as
@@ -2469,11 +2392,12 @@ func runnerNames(names []string) string {
 }
 
 // startKeeperItem starts command w in a goroutine, counted in flight unless it is a gate
-// command of a task in flight; r is what it holds: an agent slot, released when its run
-// returns, or a gate slot, released once it has ended in the store (endCommandSlots). It ends
-// on st.done. With a CommandTracker its start is recorded first; when that fails the command
-// is queued again, its slots given back and the error returned. A command-started event is
-// appended for it.
+// command of a task in flight; r is what it holds: a gate slot, released once it has ended in
+// the store (endCommandSlots), or nothing. Its attempts are queued for the run's desk: the
+// executor starts them, each under an agent slot and without a unit in flight of its own, as w
+// counts there. It ends on st.done. With a CommandTracker its start is recorded first; when
+// that fails the command is queued again, its slots given back and the error returned. A
+// command-started event is appended for it.
 func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st *runState, w store.Command, r commandRoom) error {
 	kw := st.o.Commands
 	if tr, ok := kw.(CommandTracker); ok {
@@ -2482,7 +2406,7 @@ func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st 
 			if rerr := s.Store.RequeueCommand(bg, w.ID); rerr != nil {
 				err = errors.Join(err, rerr)
 			}
-			return errors.Join(err, s.give(st, &r, true, true))
+			return errors.Join(err, r.give())
 		}
 	}
 	if _, err := s.Store.AppendEvent(bg, "command-started", "", w.TaskID, map[string]string{
@@ -2492,7 +2416,7 @@ func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st 
 		if rerr := s.Store.RequeueCommand(bg, w.ID); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
-		return errors.Join(err, s.give(st, &r, true, true))
+		return errors.Join(err, r.give())
 	}
 	st.keeper[w.ID] = w
 	if r.gate != nil {
@@ -2500,16 +2424,10 @@ func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st 
 	}
 	s.logf("%s: keeper %s started (%s)", w.TaskID, w.Kind, w.Reason)
 	release := s.holdAwake(st.o.Options, w.TaskID+": keeper "+w.Kind)
-	agent := r.agent
-	// Its agents run under the slot it holds, or one it takes itself: they are not queued for
-	// the loop, which would take another.
-	ctx = agentcmd.WithDesk(ctx, nil)
+	ctx = agentcmd.WithDesk(ctx, st.desk)
 	go func() {
 		outcome, ref, err := runCommandResult(ctx, kw, w)
 		release()
-		if agent {
-			st.slots.release()
-		}
 		st.done <- finished{work: &w, outcome: outcome, resultRef: ref, err: err, interrupted: err != nil && ctx.Err() != nil}
 	}()
 	return nil
@@ -2547,6 +2465,16 @@ func (s *Scheduler) logReprepared(ctx context.Context, t store.Task, rerr error)
 		s.logf("%s: %s again: its gate passed", id, now.Status)
 	}
 	return nil
+}
+
+// loggedOut records that the login of the named runner expired. The runner is already paused at
+// the desk; the run now only waits for what still runs.
+func (s *Scheduler) loggedOut(st *runState, name string) {
+	if st.auth[name] {
+		return
+	}
+	st.auth[name] = true
+	s.logf("%s runner: login rejected; starting no more agents on it, waiting for running tasks to finish", name)
 }
 
 // finishCommand records the end of a command: done when its run returned nil, with outcome

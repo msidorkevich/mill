@@ -282,7 +282,7 @@ func (c *steCommand) Run(ctx context.Context, w store.Command) error {
 	return c.fakeCommand.Run(ctx, w)
 }
 
-func TestStartEnqueuesLeavesCIFixItsOwnAgentCommands(t *testing.T) {
+func TestStartEnqueuesRunsCIFixUnderTheDesk(t *testing.T) {
 	t.Parallel()
 	s, g, _, _ := kwGoal(t, store.CommandCIFix)
 	kw := &steCommand{fakeCommand: newFakeCommand(s), desk: make(chan bool, 1)}
@@ -292,8 +292,8 @@ func TestStartEnqueuesLeavesCIFixItsOwnAgentCommands(t *testing.T) {
 	if _, err := sch.Run(agentcmd.WithDesk(context.Background(), desk), RunOptions{Goal: g, Commands: kw}); err != nil {
 		t.Fatal(err)
 	}
-	if testenv.Receive(t, "the ci-fix item to run", kw.desk) {
-		t.Fatal("the ci-fix item ran under the desk")
+	if !testenv.Receive(t, "the ci-fix item to run", kw.desk) {
+		t.Fatal("the ci-fix item ran without the desk, so its attempts are not queued for the executor")
 	}
 }
 

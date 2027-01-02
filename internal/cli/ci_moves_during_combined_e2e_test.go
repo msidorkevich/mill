@@ -24,7 +24,7 @@ import (
 // These tests drive `mill run` with the fake runner and a fake forge (a bare remote and hook
 // scripts that record their documents): CI is polled and green PRs are marked ready while a
 // combined check is held on a barrier, and a CI fixer queued while every agent slot is held
-// says which work holds them.
+// sends its task back, whose fix attempt waits for a slot.
 
 // cmdRepo makes a repo cloned from a bare remote with the fake forge of mkmForge, the fake
 // script and the plan of goal g1, runs g1 and publishes its tasks ids. The status hook reports
@@ -268,11 +268,11 @@ func TestCIMovesDuringCombinedCheckAndHoldStopsNewChecks(t *testing.T) {
 	}
 }
 
-// cmdRoomForCommand has two agent slots and room for a third item in flight: a CI fix is
-// claimed while two tasks hold both slots, and waits for one.
+// cmdRoomForCommand has two agent slots and room for a third item in flight: a CI fix runs
+// while two tasks hold both slots, and the fix attempt waits for one.
 const cmdRoomForCommand = "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 3\n"
 
-func TestCIMovesDuringCombinedQueuedCIFixWaitsNamingSlotHolders(t *testing.T) {
+func TestCIMovesDuringCombinedCIFixRunsAndTheFixAttemptWaitsForASlot(t *testing.T) {
 	t.Parallel()
 	g := newGates(t)
 	agents := filepath.Join(t.TempDir(), "agents")
@@ -292,28 +292,25 @@ func TestCIMovesDuringCombinedQueuedCIFixWaitsNamingSlotHolders(t *testing.T) {
 		most, started := rmrMaxConcurrent(t, agents)
 		return most == 2 && started == 2
 	})
-	const want = "g1     waiting: CI fixer for g1/c (waiting for an agent slot: held by g2/x, g2/y)\n"
-	var out string
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("mill needs last printed:\n%s", out)
-		}
-	})
-	waitSched(t, r, "mill needs to show c's CI fixer waiting on g2/x and g2/y", func() bool {
-		out = run(t, root, nil, "needs").stdout
-		return strings.Contains(out, want)
-	})
-	if most, started := rmrMaxConcurrent(t, agents); most != 2 || started != 2 || strings.Contains(strings.Join(cmdLog(t, agents), " "), "e") {
-		t.Fatalf("agents most=%d started=%d, want g2/x and g2/y still holding both slots:\n%s", most, started, out)
-	}
 	s := openTestStore(t, root)
-	q, err := s.CommandQueue(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	ctx := context.Background()
+	waitSched(t, r, "c's fix attempt to be queued", func() bool {
+		q, err := s.CommandQueue(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range q {
+			if c.TaskID == "g1/c" && c.Kind == store.CommandAgent {
+				return c.State == store.CommandQueued
+			}
+		}
+		return false
+	})
+	// The CI fix ran to its end: it sent c back, whose next attempt is the fix.
+	if fix, ok, err := s.LatestEndedCommand(ctx, store.CommandCIFix, "g1/c"); err != nil || !ok || fix.State != store.CommandDone {
+		t.Fatalf("CI fix of c = %+v (found %v), %v; want done", fix, ok, err)
 	}
-	// The held implementers of g2/x and g2/y have agent commands of their own.
-	q = pruKeeperWork(q)
-	if len(q) != 1 || q[0].Kind != store.CommandCIFix || q[0].TaskID != "g1/c" || !q[0].StartedAt.IsZero() {
-		t.Fatalf("keeper work = %+v, want c's CI fix claimed and not started", q)
+	if most, started := rmrMaxConcurrent(t, agents); most != 2 || started != 2 || strings.Contains(strings.Join(cmdLog(t, agents), " "), "e") {
+		t.Fatalf("agents most=%d started=%d, want g2/x and g2/y still holding both slots", most, started)
 	}
 }
