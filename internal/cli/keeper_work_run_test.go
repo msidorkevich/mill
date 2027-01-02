@@ -93,8 +93,10 @@ func kwrFixerHeld(t *testing.T, log string) bool {
 	return started == 1 && most == 1 && !strings.Contains(string(b), "e")
 }
 
-// kwrRunning lists the keeper work items running, as "kind task". The fixer of p runs in
-// p's queued gate (red at the restacked head) or ci-fix item.
+// kwrRunning lists the keeper work items running for a task, as "kind task". The fixer of p
+// runs in p's queued gate (red at the restacked head) or ci-fix item. Repository gates (no
+// task) are left out: the pass's combined check of the published branches queues one, which
+// may or may not still be running next to the fixer.
 func kwrRunning(t *testing.T, s *store.Store) []string {
 	t.Helper()
 	q, err := s.CommandQueue(context.Background())
@@ -103,7 +105,7 @@ func kwrRunning(t *testing.T, s *store.Store) []string {
 	}
 	var out []string
 	for _, w := range q {
-		if w.State == store.CommandRunning {
+		if w.State == store.CommandRunning && w.TaskID != "" {
 			out = append(out, w.Kind+" "+w.TaskID)
 		}
 	}
