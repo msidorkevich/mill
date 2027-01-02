@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/agentcmd"
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gatecmd"
@@ -130,6 +131,10 @@ type Scheduler struct {
 	// gate commands its tasks queue are run, unless RunOptions.Commands runs them itself
 	// (GateRunner). Nil starts none: the gate commands are left to another process.
 	Gates func() (gatecmd.Deps, error)
+	// Desk is where pipelines leave the jobs of their queued agent commands; Run starts those
+	// commands (startAgents). Run closes it when it ends, so each Run needs a new one. Nil makes
+	// Run use its own.
+	Desk *agentcmd.Desk
 
 	outMu sync.Mutex
 }
@@ -492,6 +497,9 @@ type finished struct {
 	// work, when set, is the keeper work item that ended (id and out are unused); err is
 	// what its Run returned.
 	work *store.Command
+	// agent, when set, is the agent command whose attempt ended (id, out and work are unused);
+	// err is what Desk.Execute returned.
+	agent *store.Command
 	// interrupted is set when the keeper work's run failed after the run's context ended.
 	interrupted bool
 	// outcome is the keeper work item's outcome (OutcomeRunner), recorded when it ends done.
@@ -719,6 +727,16 @@ type runState struct {
 	running map[string]store.Task
 	// keeper are the keeper work items running, by id; each counts against max_in_flight.
 	keeper map[int64]store.Command
+	// desk holds the jobs of the queued agent commands that wait for this run to start them.
+	desk *agentcmd.Desk
+	// agents are the agent commands running, by id, each under an agent slot. One whose task
+	// does not count in flight otherwise counts itself.
+	agents map[int64]store.Command
+	// agentClaimer holds the running agent commands.
+	agentClaimer store.Claimer
+	// agentsWaiting is set when the latest poll left an agent command with a job at the desk
+	// queued: what it waits on may end without a signal.
+	agentsWaiting bool
 	// keeperWait are ci-fix items claimed while no agent slot was free, oldest first: running
 	// in the store under this run, each starts once a poll finds a slot for it. They do not
 	// count in flight and hold back no other item. When the run ends they go back to queued.
@@ -814,13 +832,18 @@ type runState struct {
 	taskSlots map[string]*taskSlot
 }
 
-// inFlight is the number of tasks and keeper work items started and not yet finished that
-// count against max_in_flight: a running task whose phase (as the latest poll read it) is
+// inFlight is the number of tasks, keeper work items and agent commands of neither that are
+// started and not yet finished and count against max_in_flight: a running task whose phase (as the latest poll read it) is
 // waiting for a gate slot or for load is left out, so it does not hold back other starts.
 func (st *runState) inFlight() int {
 	n := len(st.running) - st.gateWaitingRunning()
 	for _, w := range st.keeper {
 		if !st.ownGate(w) {
+			n++
+		}
+	}
+	for _, c := range st.agents {
+		if !st.countsInFlight(c.TaskID) {
 			n++
 		}
 	}
@@ -869,7 +892,8 @@ func (st *runState) slotFreedNotWaiting() bool {
 
 // waitFull waits, while max_in_flight is reached, for a task or keeper work item to end. It
 // returns false instead once a running task gave back its agent slot without ending: it may be
-// on its way to waiting for a gate, which the next poll sees.
+// on its way to waiting for a gate, which the next poll sees. So it does when the desk wakes
+// the run: an attempt of a task in flight may start.
 func (st *runState) waitFull() (finished, bool) {
 	for {
 		select {
@@ -879,13 +903,15 @@ func (st *runState) waitFull() (finished, bool) {
 			if st.slotFreedNotWaiting() {
 				return finished{}, false
 			}
+		case <-st.desk.Wake():
+			return finished{}, false
 		}
 	}
 }
 
-// active is the number of tasks and keeper work items started and not yet finished,
-// whatever their phase.
-func (st *runState) active() int { return len(st.running) + len(st.keeper) }
+// active is the number of tasks, keeper work items and agent commands started and not yet
+// finished, whatever their phase.
+func (st *runState) active() int { return len(st.running) + len(st.keeper) + len(st.agents) }
 
 // holding reports whether some runner is limited or logged out.
 func (st *runState) holding() bool { return len(st.limits) > 0 || len(st.auth) > 0 }
@@ -975,15 +1001,23 @@ func (st *runState) inScope(goalID string) bool {
 // gatecmd.Executor with its own claimer, polling every o.PollInterval, that runs the queued
 // gate commands while the run lasts; it is stopped and waited for before Run returns. An error
 // of the executor interrupts the run, which then ends with that error.
+//
+// Run starts the queued agent commands whose jobs wait at Desk. When it ends it closes the desk
+// and waits for the running attempts; commands still queued stay queued.
 func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
+	desk := s.Desk
+	if desk == nil {
+		desk = agentcmd.NewDesk()
+	}
+	defer desk.Close(errRunEnded)
 	if runsGates(o.Commands) {
 		// The run's command executor runs the gate commands: it ends with the run.
 		end := make(chan struct{})
 		defer close(end)
-		return s.run(pipeline.WithGateEnd(ctx, end), o)
+		return s.run(pipeline.WithGateEnd(ctx, end), o, desk)
 	}
 	if s.Gates == nil {
-		return s.run(ctx, o)
+		return s.run(ctx, o, desk)
 	}
 	d, err := s.Gates()
 	if err != nil {
@@ -1012,7 +1046,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 		}
 		exDone <- err
 	}()
-	res, err := s.run(runCtx, o)
+	res, err := s.run(runCtx, o, desk)
 	stopExec()
 	if exErr := <-exDone; exErr != nil {
 		return RunResult{}, errors.Join(exErr, err)
@@ -1020,8 +1054,8 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	return res, err
 }
 
-// run is Run without the gate executor.
-func (s *Scheduler) run(ctx context.Context, o RunOptions) (RunResult, error) {
+// run is Run without the gate executor, starting the agent commands of desk.
+func (s *Scheduler) run(ctx context.Context, o RunOptions, desk *agentcmd.Desk) (RunResult, error) {
 	if s.MaxParallel < 1 {
 		return RunResult{}, fmt.Errorf("max_parallel must be >= 1, got %d", s.MaxParallel)
 	}
@@ -1049,7 +1083,8 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions) (RunResult, error) {
 		cancels: map[string]context.CancelFunc{}, reopened: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, ancestorHolds: map[string]string{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]store.Wait{}, doneBefore: map[string]bool{}, slots: slots,
-		limits: map[string]*limitHit{}, auth: map[string]bool{}}
+		limits: map[string]*limitHit{}, auth: map[string]bool{},
+		desk: desk, agents: map[int64]store.Command{}, agentClaimer: store.NewClaimer("agent")}
 	if st.claimer.Owner == "" {
 		st.claimer = store.NewClaimer("run")
 	}
@@ -1158,21 +1193,24 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions) (RunResult, error) {
 			if loopErr != nil || ctx.Err() != nil || !waiting {
 				break
 			}
-			// Tasks wait on a claim held by another command: look again after the interval.
-			if err := s.sleep(ctx, o.PollInterval); err != nil {
+			// Tasks wait on a claim held by another command: look again after the interval, or
+			// when the desk has a new job. Nothing is active, so nothing finishes.
+			s.waitOrPoll(ctx, nil, nil, desk.Wake(), o.PollInterval)
+			if ctx.Err() != nil {
 				break
 			}
 			continue
 		}
 		var f finished
-		if loopErr == nil && ctx.Err() == nil && (st.inFlight() < s.maxInFlight() || s.Limits != nil || st.slotFreedNotWaiting()) {
+		if loopErr == nil && ctx.Err() == nil && (st.inFlight() < s.maxInFlight() || s.Limits != nil || st.slotFreedNotWaiting() || st.agentsWaiting) {
 			// There is room: new work found by the next poll could start before a task ends, or
 			// once a task enters its gate and frees an agent slot. With live limits the run
 			// polls even when full: a raised limit makes room. So it does while a running task
 			// gave back its agent slot and was not yet seen waiting for a gate: once it is, it no
-			// longer counts in flight.
+			// longer counts in flight. And so it does while an agent command waits: one of a task
+			// in flight needs no room, and its budget or the load hold may end at any time.
 			var ok bool
-			if f, ok = s.waitOrPoll(ctx, st.done, st.slots.wake, o.PollInterval); !ok {
+			if f, ok = s.waitOrPoll(ctx, st.done, st.slots.wake, desk.Wake(), o.PollInterval); !ok {
 				if err := s.probeReach(ctx, bg, st); err != nil {
 					loopErr = err
 				} else if err := s.probeHost(ctx, bg, st); err != nil {
@@ -1188,6 +1226,8 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions) (RunResult, error) {
 				continue
 			}
 		} else {
+			// Nothing starts any more: tasks waiting for a queued attempt must not wait for it.
+			desk.Close(cmp.Or(loopErr, ctx.Err()))
 			f = <-st.done
 		}
 		if err := s.finish(bg, st, f); err != nil {
@@ -1432,9 +1472,9 @@ func (s *Scheduler) maxInFlight() int {
 	return s.MaxParallel
 }
 
-// waitOrPoll waits for a task to finish, an agent slot to be released or the poll interval,
-// whichever comes first. ok is false when no task finished first.
-func (s *Scheduler) waitOrPoll(ctx context.Context, done <-chan finished, wake <-chan struct{}, d time.Duration) (finished, bool) {
+// waitOrPoll waits for a task to finish, an agent slot to be released (wake), a signal of the
+// desk or the poll interval, whichever comes first. ok is false when no task finished first.
+func (s *Scheduler) waitOrPoll(ctx context.Context, done <-chan finished, wake, desk <-chan struct{}, d time.Duration) (finished, bool) {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	tick := make(chan struct{})
@@ -1451,6 +1491,10 @@ func (s *Scheduler) waitOrPoll(ctx context.Context, done <-chan finished, wake <
 		cancel()
 		<-tick
 		return finished{}, false
+	case <-desk:
+		cancel()
+		<-tick
+		return finished{}, false
 	case <-tick:
 		return finished{}, false
 	}
@@ -1458,6 +1502,9 @@ func (s *Scheduler) waitOrPoll(ctx context.Context, done <-chan finished, wake <
 
 // finish records a task that ended and releases its claim.
 func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
+	if f.agent != nil {
+		return s.finishAgent(bg, st, *f.agent, f.err)
+	}
 	// The run that ended may have made its task done and it may be reopened before a poll
 	// sees that: a remembered "never done" is read again.
 	if !st.doneBefore[f.id] {
@@ -1643,6 +1690,10 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		if err := s.startCommands(ctx, bg, st); err != nil {
 			return false, err
 		}
+	}
+	// Tasks in flight go on while the API or the host is held, so their attempts start too.
+	if err := s.startAgents(ctx, bg, st); err != nil {
+		return false, err
 	}
 	// A ci-fix item waiting for an agent slot takes the next one that frees: no task takes a
 	// slot while it waits, also one released later in this poll.
@@ -2456,6 +2507,9 @@ func (st *runState) keeperWaitNote() string {
 	}
 	slices.SortFunc(items, func(a, b store.Command) int { return cmp.Compare(a.ID, b.ID) })
 	holders := tasks
+	for _, id := range slices.Sorted(maps.Keys(st.agents)) {
+		holders = append(holders, st.agents[id].TaskID)
+	}
 	for _, w := range items {
 		holders = append(holders, "keeper "+w.Kind+" on "+w.TaskID)
 	}
