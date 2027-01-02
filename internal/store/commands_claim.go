@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,24 +20,29 @@ type claimCommandRunning struct {
 	claim               TaskClaim
 }
 
-// ClaimFilter says which commands a claim may take: only those of Kinds. An executor passes
-// the kinds of the slot classes that have room.
+// ClaimFilter says which commands a claim may take: only those of Kinds and, when IDs is
+// not nil, only those listed in IDs too. An executor passes the kinds of the slot classes that
+// have room. An agent command is taken only when Kinds names CommandAgent. IDs does not change
+// the order commands are taken in.
 type ClaimFilter struct {
 	Kinds []string
+	IDs   []int64
 }
 
 // CommandKinds lists every kind of command.
-var CommandKinds = []string{CommandCIFix, CommandRetryHeld, CommandGate}
+var CommandKinds = []string{CommandCIFix, CommandRetryHeld, CommandGate, CommandAgent}
 
-// ClaimAll is the filter that lets a claim take a command of any kind.
+// ClaimAll is the filter that lets a claim take a command of any kind but CommandAgent,
+// which a filter must name.
 func ClaimAll() ClaimFilter {
-	return ClaimFilter{Kinds: append([]string(nil), CommandKinds...)}
+	return ClaimFilter{Kinds: slices.DeleteFunc(slices.Clone(CommandKinds), func(k string) bool { return k == CommandAgent })}
 }
 
 // takesTaskClaim reports whether a command of kind on taskID claims its task while it runs:
-// gate commands and repository commands do not; their holder is only the claimer's owner.
+// gate, agent and repository commands do not; their holder is only the claimer's owner. The
+// pipeline that queued an agent command works under the task's claim.
 func takesTaskClaim(kind, taskID string) bool {
-	return kind != CommandGate && taskID != ""
+	return kind != CommandGate && kind != CommandAgent && taskID != ""
 }
 
 // holderClaim returns what the liveness of holder, the owner of a claimer, is judged by when
@@ -54,22 +60,24 @@ func holderClaim(taskID, holder string) TaskClaim {
 
 // ClaimCommand takes the next queued command of the store's repository that f lets it take,
 // marks it running with holder c.Owner from at and returns it. ok is false when nothing can
-// be taken. When f is omitted, a command of any kind may be taken.
+// be taken. When f is omitted, it is ClaimAll(): a command of any kind but agent may be
+// taken.
 //
 // Commands come in this order: first those with a priority above 0 or whose task is verified
 // or published (published, ci-green or ci-red) at the claim; then by queued_at and id. A command whose task already has a
-// running command is not taken.
+// running command is not taken, with two exceptions: a gate command waits only for a running
+// gate command of its task, and an agent command only for a running agent or gate command.
 //
 // A ci-fix or retry-held command is taken only when its task has no live claim
 // of another claimer and is not busy, and the claim claims its task for c (as ClaimTasks
-// does). A gate command and a repository
+// does). A gate command, an agent command and a repository
 // command take no task claim.
 //
 // A command running under a holder whose process has died goes back to queued first, so the
 // work of a crashed run is redone; one running under a live process is left alone. The holder
 // of a running claim-holding command holds the claim on its task, so its liveness is that of
 // the claim; one whose holder holds no claim on its task has lost it and counts as dead. A
-// gate or repository command is judged by the process of its holder.
+// gate, agent or repository command is judged by the process of its holder.
 //
 // Like ClaimTasks it judges liveness (ps) before the write transaction, and inside it acts
 // only on what is unchanged since that read: a claim or command taken since then is held by
@@ -93,15 +101,9 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 	if len(filters) > 1 {
 		return Command{}, false, errors.New("claim command: more than one filter; pass one ClaimFilter with every kind the claim may take")
 	}
-	kinds := map[string]bool{}
-	if len(filters) == 0 {
-		for _, k := range CommandKinds {
-			kinds[k] = true
-		}
-	} else {
-		for _, k := range filters[0].Kinds {
-			kinds[k] = true
-		}
+	f := ClaimAll()
+	if len(filters) == 1 {
+		f = filters[0]
 	}
 	running, held, err := s.keeperWorkClaims(ctx, c)
 	if err != nil {
@@ -171,7 +173,7 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 			rows.Close()
 			return Command{}, false, fmt.Errorf("claim command: read the queue: %w", err)
 		}
-		if kinds[q.kind] {
+		if slices.Contains(f.Kinds, q.kind) && (f.IDs == nil || slices.Contains(f.IDs, q.id)) {
 			candidates = append(candidates, q)
 		}
 	}
@@ -185,10 +187,14 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 		if q.taskID != "" {
 			// One command of a task runs at a time. A gate command waits only for a running gate
 			// command of its task: the gate a task's running command (a CI fixer's pipeline run,
-			// say) queued and waits for would otherwise never run.
+			// say) queued and waits for would otherwise never run. An agent command, which such a
+			// command may have queued too, waits only for a running agent or gate command.
 			query, args := `SELECT COUNT(*) FROM commands WHERE task_id = ? AND status = ?`, []any{q.taskID, CommandRunning}
-			if q.kind == CommandGate {
+			switch q.kind {
+			case CommandGate:
 				query, args = query+` AND kind = ?`, append(args, CommandGate)
+			case CommandAgent:
+				query, args = query+` AND kind IN (?, ?)`, append(args, CommandAgent, CommandGate)
 			}
 			var n int
 			if err := tx.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
@@ -274,7 +280,7 @@ func (s *Store) claimableTask(ctx context.Context, tx *sql.Tx, c Claimer, id int
 // keeperWorkClaims reads, for ClaimCommand by c, the running commands of the store's
 // repository, each with the claim its holder holds on its task (or, for a command that takes
 // no task claim, the holder's process), and the claims of other owners than c on the tasks of
-// queued commands.
+// queued commands that take a task claim.
 func (s *Store) keeperWorkClaims(ctx context.Context, c Claimer) ([]claimCommandRunning, []TaskClaim, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.kind, w.holder, w.task_id,
 		COALESCE(c.task_id, ''), COALESCE(c.owner, ''), COALESCE(c.pid, 0), COALESCE(c.command, ''),
@@ -310,8 +316,8 @@ func (s *Store) keeperWorkClaims(ctx context.Context, c Claimer) ([]claimCommand
 
 	rows, err = s.db.QueryContext(ctx, `SELECT DISTINCT c.task_id, c.owner, c.pid, c.command, c.executable
 		FROM task_claims c JOIN commands w ON w.task_id = c.task_id
-		WHERE w.status = ? AND w.kind != ? AND c.owner != ? AND `+s.commandCond("w.")+` ORDER BY c.task_id`,
-		s.withCommandScope(CommandQueued, CommandGate, c.Owner)...)
+		WHERE w.status = ? AND w.kind NOT IN (?, ?) AND c.owner != ? AND `+s.commandCond("w.")+` ORDER BY c.task_id`,
+		s.withCommandScope(CommandQueued, CommandGate, CommandAgent, c.Owner)...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("claim command: list the claims on queued commands: %w; check that the mill database is readable and retry", err)
 	}
