@@ -143,7 +143,7 @@ func printTaskDropNext(ctx context.Context, env Env, s *store.Store, goalID, id 
 	}
 	for _, t := range tasks {
 		switch t.Status {
-		case store.TaskLanded, store.TaskPending, store.TaskRunning, store.TaskVerified, store.TaskPublished, store.TaskCIGreen, store.TaskCIRed:
+		case store.TaskLanded, store.TaskPending, store.TaskRunning, store.TaskVerified, store.TaskPublished, store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable:
 			fmt.Fprintf(env.Stdout, "Next: mill sync  (lands goal %s without %s)\n", goalID, id)
 			return
 		}

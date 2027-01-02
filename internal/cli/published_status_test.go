@@ -14,7 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
-var cpsCIStatuses = []string{store.TaskCIGreen, store.TaskCIRed}
+var cpsCIStatuses = []string{store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable}
 
 // cpsStoreRepo is a repo with one approved goal g1 whose tasks have the given statuses, in
 // order, named a, b, c and so on.
@@ -51,7 +51,7 @@ func cpsStoreRepo(t *testing.T, statuses ...string) (string, *store.Store) {
 	return root, s
 }
 
-func TestReviewShowsCIGreenAndCIRedTasks(t *testing.T) {
+func TestReviewShowsCIGreenCIRedAndMergeableTasks(t *testing.T) {
 	t.Parallel()
 	root, shas := ciDisplaySetup(t)
 	ciDisplaySeed(t, root, "g1/a", shas["g1/a"], "success", "")
@@ -59,42 +59,51 @@ func TestReviewShowsCIGreenAndCIRedTasks(t *testing.T) {
 	setStatus(t, root, "g1/a", store.TaskCIGreen)
 	setStatus(t, root, "g1/b", store.TaskCIRed)
 
-	r := run(t, root, nil, "review")
-	if r.code != ExitOK {
-		t.Fatalf("review: %+v", r)
-	}
-	for id, want := range map[string]struct{ status, ci string }{
-		"g1/a": {store.TaskCIGreen, "success"},
-		"g1/b": {store.TaskCIRed, "failure"},
-	} {
-		var row []string
-		for _, line := range strings.Split(r.stdout, "\n") {
-			if f := strings.Fields(line); len(f) > 1 && f[0] == id {
-				row = f
+	check := func(wants map[string]struct{ status, ci string }) {
+		t.Helper()
+		r := run(t, root, nil, "review")
+		if r.code != ExitOK {
+			t.Fatalf("review: %+v", r)
+		}
+		for id, want := range wants {
+
+			var row []string
+			for _, line := range strings.Split(r.stdout, "\n") {
+				if f := strings.Fields(line); len(f) > 1 && f[0] == id {
+					row = f
+				}
+			}
+			if row == nil || row[1] != want.status || !slices.Contains(row, "review/"+id) {
+				t.Errorf("%s row = %v, want status %s and its branch:\n%s", id, row, want.status, r.stdout)
+			}
+			if got := ciDisplayColumn(t, r.stdout, id); !strings.Contains(got, want.ci) {
+				t.Errorf("%s CI column = %q, want %s:\n%s", id, got, want.ci, r.stdout)
+			}
+			if sh := run(t, root, nil, "review", "show", id); sh.code != ExitOK || !strings.Contains(sh.stdout, want.status) {
+				t.Errorf("review show %s lacks %s: %+v", id, want.status, sh)
 			}
 		}
-		if row == nil || row[1] != want.status || !slices.Contains(row, "review/"+id) {
-			t.Errorf("%s row = %v, want status %s and its branch:\n%s", id, row, want.status, r.stdout)
-		}
-		if got := ciDisplayColumn(t, r.stdout, id); !strings.Contains(got, want.ci) {
-			t.Errorf("%s CI column = %q, want %s:\n%s", id, got, want.ci, r.stdout)
-		}
-		if sh := run(t, root, nil, "review", "show", id); sh.code != ExitOK || !strings.Contains(sh.stdout, want.status) {
-			t.Errorf("review show %s lacks %s: %+v", id, want.status, sh)
-		}
 	}
+	check(map[string]struct{ status, ci string }{
+		"g1/a": {store.TaskCIGreen, "success"},
+		"g1/b": {store.TaskCIRed, "failure"},
+	})
+	setStatus(t, root, "g1/a", store.TaskMergeable)
+	check(map[string]struct{ status, ci string }{
+		"g1/a": {store.TaskMergeable, "success"},
+	})
 }
 
-func TestWatchSummaryCountsCIGreenAndCIRed(t *testing.T) {
+func TestWatchSummaryCountsCIGreenCIRedAndMergeable(t *testing.T) {
 	t.Parallel()
-	root, _ := cpsStoreRepo(t, store.TaskPublished, store.TaskCIGreen, store.TaskCIGreen, store.TaskCIRed)
+	root, _ := cpsStoreRepo(t, store.TaskPublished, store.TaskCIGreen, store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable)
 	r := run(t, root, nil, "watch", "--once")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "1 published, 2 ci-green, 1 ci-red") {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "1 published, 2 ci-green, 1 ci-red, 1 mergeable") {
 		t.Fatalf("watch: %+v", r)
 	}
 }
 
-func TestCIGreenAndCIRedGoalsStayWatched(t *testing.T) {
+func TestCIGreenCIRedAndMergeableGoalsStayWatched(t *testing.T) {
 	t.Parallel()
 	for _, st := range cpsCIStatuses {
 		_, s := cpsStoreRepo(t, st, st, store.TaskLanded)
@@ -120,7 +129,7 @@ func TestCIGreenAndCIRedGoalsStayWatched(t *testing.T) {
 	}
 }
 
-func TestHookRunAcceptsCIGreenAndCIRedTasks(t *testing.T) {
+func TestHookRunAcceptsCIGreenCIRedAndMergeableTasks(t *testing.T) {
 	t.Parallel()
 	root, dir := hookStatusRepo(t, true)
 	hookStatusWrite(t, dir, hookStatusPending)
@@ -133,7 +142,7 @@ func TestHookRunAcceptsCIGreenAndCIRedTasks(t *testing.T) {
 	}
 }
 
-func TestApproveGoalAcceptsCIGreenAndCIRedTasks(t *testing.T) {
+func TestApproveGoalAcceptsCIGreenCIRedAndMergeableTasks(t *testing.T) {
 	t.Parallel()
 	for _, st := range cpsCIStatuses {
 		root, bare, sha := pubSkipRepo(t)
@@ -148,10 +157,22 @@ func TestApproveGoalAcceptsCIGreenAndCIRedTasks(t *testing.T) {
 	}
 }
 
-func TestSyncLandsCIGreenAndCIRedTasks(t *testing.T) {
+func TestSyncLandsCIGreenCIRedAndMergeableTasks(t *testing.T) {
 	t.Parallel()
+	for _, parent := range []string{store.TaskCIGreen, store.TaskMergeable} {
+		t.Run(parent, func(t *testing.T) {
+			t.Parallel()
+			syncLandsStacked(t, parent)
+		})
+	}
+}
+
+// syncLandsStacked merges a published chain whose parent task has status parent and whose
+// child is ci-red, and checks that `mill sync` lands both.
+func syncLandsStacked(t *testing.T, parent string) {
+	t.Helper()
 	root, bare := chainPublished(t, true)
-	setStatus(t, root, "g2/a", store.TaskCIGreen)
+	setStatus(t, root, "g2/a", parent)
 	setStatus(t, root, "g2/b", store.TaskCIRed)
 	f := forge(t, bare)
 	gitC(t, f, "fetch", "-q", "origin")
@@ -169,5 +190,30 @@ func TestSyncLandsCIGreenAndCIRedTasks(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil || len(doc.Landed) != 2 {
 		t.Fatalf("landed = %+v, %v\n%s", doc.Landed, err, r.stdout)
+	}
+}
+
+func TestTaskListFiltersMergeableTasks(t *testing.T) {
+	t.Parallel()
+	root, _ := cpsStoreRepo(t, store.TaskPublished, store.TaskMergeable, store.TaskCIGreen)
+	r := run(t, root, nil, "task", "list", "--status", "mergeable")
+	if r.code != ExitOK {
+		t.Fatalf("task list: %+v", r)
+	}
+	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want the header and one task:\n%s", r.stdout)
+	}
+	if f := strings.Fields(lines[1]); len(f) < 2 || f[0] != "g1/b" || f[1] != store.TaskMergeable {
+		t.Errorf("row = %v, want g1/b mergeable", f)
+	}
+}
+
+func TestRepublishRefusalNamesMergeable(t *testing.T) {
+	t.Parallel()
+	root, _ := cpsStoreRepo(t, store.TaskPending)
+	r := run(t, root, nil, "task", "republish", "g1/a")
+	if r.code != ExitError || !strings.Contains(r.stderr, "only a published, ci-green, ci-red or mergeable task can be pushed again") {
+		t.Errorf("republish: %+v", r)
 	}
 }
