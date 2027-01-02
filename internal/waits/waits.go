@@ -221,7 +221,7 @@ func (d deriver) publishedWait(ctx context.Context, t store.Task) (store.Wait, e
 	if !found || rec.SHA != br.PublishedSHA || rec.State != "success" && rec.State != "failure" {
 		return store.Wait{Kind: store.WaitCIRun, Head: br.PublishedSHA}, nil
 	}
-	if t.Status != store.TaskCIGreen {
+	if t.Status != store.TaskCIGreen && t.Status != store.TaskMergeable {
 		return store.Wait{}, nil
 	}
 	ready, err := d.markedReady(ctx, t.ID, br.PublishedSHA)

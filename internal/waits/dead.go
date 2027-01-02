@@ -234,7 +234,7 @@ func (d deriver) deadCombined(ctx context.Context, t store.Task, w store.Wait) (
 		if why == "" {
 			continue
 		}
-		if o.Status == store.TaskCIGreen && br.PublishedSHA != "" && br.HeadSHA != "" {
+		if (o.Status == store.TaskCIGreen || o.Status == store.TaskMergeable) && br.PublishedSHA != "" && br.HeadSHA != "" {
 			if d.opts.SameTree == nil {
 				return "", nil
 			}
