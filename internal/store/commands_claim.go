@@ -13,10 +13,12 @@ import (
 
 // claimCommandRunning is a running command read before the transaction of ClaimCommand,
 // with the claim its holder holds on the command's task (Owner "" when it holds none), or, for
-// a command that takes no task claim, the holder's process to judge.
+// a command that takes no task claim, the holder's process to judge. started is its stored
+// start, "" when it was only claimed.
 type claimCommandRunning struct {
 	id                  int64
 	kind, owner, taskID string
+	started             string
 	claim               TaskClaim
 }
 
@@ -74,7 +76,8 @@ func holderClaim(taskID, holder string) TaskClaim {
 // command take no task claim.
 //
 // A command running under a holder whose process has died goes back to queued first, so the
-// work of a crashed run is redone; one running under a live process is left alone. The holder
+// work of a crashed run is redone, except an agent command that was started: it ends as failed
+// with the outcome AgentInterrupted (see EndDeadAgents). One running under a live process is left alone. The holder
 // of a running claim-holding command holds the claim on its task, so its liveness is that of
 // the claim; one whose holder holds no claim on its task has lost it and counts as dead. A
 // gate, agent or repository command is judged by the process of its holder.
@@ -149,10 +152,8 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 	}
 	defer tx.Rollback()
 	for _, r := range deadItems {
-		// Only the command as it was read: one finished or taken again since is left alone.
-		if _, err := tx.ExecContext(ctx, `UPDATE commands SET status = ?, holder = '', claimed_at = NULL, started_at = NULL,
-			waiting = '', step = '', step_since = NULL WHERE id = ? AND status = ? AND holder = ?`, CommandQueued, r.id, CommandRunning, r.owner); err != nil {
-			return Command{}, false, fmt.Errorf("queue command %d again, left running by a dead process: %w; check that the mill database is writable and retry", r.id, err)
+		if err := releaseDeadCommand(ctx, tx, r, at); err != nil {
+			return Command{}, false, err
 		}
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT c.id, c.kind, c.task_id FROM commands c LEFT JOIN tasks t ON t.id = c.task_id
@@ -242,11 +243,102 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 		}
 		return w, true, nil
 	}
-	// Nothing to take, but commands of dead processes may have been queued again.
+	// Nothing to take, but commands of dead processes may have been queued again or ended.
 	if err := tx.Commit(); err != nil {
 		return Command{}, false, fmt.Errorf("claim command: %w; check that the mill database is writable and retry", err)
 	}
 	return Command{}, false, nil
+}
+
+// EndDeadAgents settles at at the running agent commands of the store's repository whose
+// holder's process has died: one that was started ends as failed with the outcome
+// AgentInterrupted and is never run again; one that was only claimed goes back to queued.
+// Commands of live holders, queued commands and commands of other kinds are left alone.
+//
+// Like ClaimCommand it judges liveness (ps) before the write transaction, and inside it
+// changes only the commands that are still as they were read.
+func (s *Store) EndDeadAgents(ctx context.Context, at time.Time) error {
+	running, err := s.runningAgents(ctx)
+	if err != nil {
+		return err
+	}
+	judge := make([]TaskClaim, len(running))
+	for i, r := range running {
+		judge[i] = r.claim
+	}
+	alive, err := s.claimsAlive(judge)
+	if err != nil {
+		return fmt.Errorf("end agent commands of dead processes: %w", err)
+	}
+	var dead []claimCommandRunning
+	for i, r := range running {
+		if r.owner == "" || !alive[i] {
+			dead = append(dead, r)
+		}
+	}
+	if len(dead) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("end agent commands of dead processes: %w; check that the mill database is writable and retry", err)
+	}
+	defer tx.Rollback()
+	for _, r := range dead {
+		if err := releaseDeadCommand(ctx, tx, r, at); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("end agent commands of dead processes: %w; check that the mill database is writable and retry", err)
+	}
+	return nil
+}
+
+// runningAgents reads, for EndDeadAgents, the running agent commands of the store's
+// repository, each with its holder's process to judge.
+func (s *Store) runningAgents(ctx context.Context) ([]claimCommandRunning, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, kind, holder, task_id, COALESCE(started_at, '') FROM commands
+		WHERE kind = ? AND status = ? AND `+s.commandCond("")+` ORDER BY id`,
+		s.withCommandScope(CommandAgent, CommandRunning)...)
+	if err != nil {
+		return nil, fmt.Errorf("list the running agent commands: %w; check that the mill database is readable and retry", err)
+	}
+	defer rows.Close()
+	var running []claimCommandRunning
+	for rows.Next() {
+		var r claimCommandRunning
+		if err := rows.Scan(&r.id, &r.kind, &r.owner, &r.taskID, &r.started); err != nil {
+			return nil, fmt.Errorf("read the running agent commands: %w", err)
+		}
+		r.claim = holderClaim(r.taskID, r.owner)
+		running = append(running, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the running agent commands: %w; check that the mill database is readable and retry", err)
+	}
+	return running, nil
+}
+
+// releaseDeadCommand takes the running command r from its dead holder: a started agent command
+// ends at at as failed with the outcome AgentInterrupted, any other goes back to queued. It
+// changes only the command as it was read: one finished, taken again or, for an agent command,
+// started since is left alone.
+func releaseDeadCommand(ctx context.Context, tx *sql.Tx, r claimCommandRunning, at time.Time) error {
+	if r.kind == CommandAgent && r.started != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE commands SET status = ?, outcome = ?, ended_at = ?, waiting = '', step = '', step_since = NULL
+			WHERE id = ? AND status = ? AND holder = ? AND started_at = ?`,
+			CommandFailed, AgentInterrupted, at.UTC().Format(timeLayout), r.id, CommandRunning, r.owner, r.started); err != nil {
+			return fmt.Errorf("end agent command %d, left running by a dead process: %w; check that the mill database is writable and retry", r.id, err)
+		}
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE commands SET status = ?, holder = '', claimed_at = NULL, started_at = NULL,
+		waiting = '', step = '', step_since = NULL WHERE id = ? AND status = ? AND holder = ? AND (kind != ? OR COALESCE(started_at, '') = '')`,
+		CommandQueued, r.id, CommandRunning, r.owner, CommandAgent); err != nil {
+		return fmt.Errorf("queue command %d again, left running by a dead process: %w; check that the mill database is writable and retry", r.id, err)
+	}
+	return nil
 }
 
 // claimableTask reports, inside the transaction of a claim by c, whether command id of kind
@@ -282,7 +374,7 @@ func (s *Store) claimableTask(ctx context.Context, tx *sql.Tx, c Claimer, id int
 // no task claim, the holder's process), and the claims of other owners than c on the tasks of
 // queued commands that take a task claim.
 func (s *Store) keeperWorkClaims(ctx context.Context, c Claimer) ([]claimCommandRunning, []TaskClaim, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.kind, w.holder, w.task_id,
+	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.kind, w.holder, w.task_id, COALESCE(w.started_at, ''),
 		COALESCE(c.task_id, ''), COALESCE(c.owner, ''), COALESCE(c.pid, 0), COALESCE(c.command, ''),
 		COALESCE(c.executable, '')
 		FROM commands w LEFT JOIN task_claims c ON c.task_id = w.task_id AND c.owner = w.holder
@@ -294,7 +386,7 @@ func (s *Store) keeperWorkClaims(ctx context.Context, c Claimer) ([]claimCommand
 	var running []claimCommandRunning
 	for rows.Next() {
 		var r claimCommandRunning
-		if err := rows.Scan(&r.id, &r.kind, &r.owner, &r.taskID, &r.claim.TaskID, &r.claim.Owner, &r.claim.PID,
+		if err := rows.Scan(&r.id, &r.kind, &r.owner, &r.taskID, &r.started, &r.claim.TaskID, &r.claim.Owner, &r.claim.PID,
 			&r.claim.Command, &r.claim.Executable); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("claim command: read the running commands: %w", err)

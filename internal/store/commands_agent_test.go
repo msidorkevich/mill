@@ -101,7 +101,12 @@ func TestAgentCommandOfADeadHolderIsQueuedAgain(t *testing.T) {
 	s := claimStore(t, map[int]bool{4001: true}, "dead", "live")
 	dead := sacQueue(t, s, "dead", "", kwcAt)
 	live := sacQueue(t, s, "live", "", kwcAt)
-	kwStart(t, s, dead, "4001-aa-bb", kwcAt)
+	// The dead holder only claimed its command: one it had started would end as interrupted.
+	only := ClaimFilter{Kinds: sacAgents.Kinds, IDs: []int64{dead}}
+	w, ok, err := s.ClaimCommandPending(context.Background(), Claimer{Owner: "4001-aa-bb", PID: 4001, Command: "run"}, kwcAt, only)
+	if err != nil || !ok || w.ID != dead || !w.StartedAt.IsZero() {
+		t.Fatalf("ClaimCommandPending = %+v, %v, %v; want command %d, not started", w, ok, err, dead)
+	}
 	kwStart(t, s, live, "4002-aa-bb", kwcAt)
 
 	sacWantClaim(t, s, Claimer{Owner: "4003-cc-dd", PID: 4003, Command: "run"}, sacAgents, dead)

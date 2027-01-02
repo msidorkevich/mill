@@ -26,6 +26,10 @@ const (
 	CommandFailed  = "failed"
 )
 
+// AgentInterrupted is the outcome of an agent command that was started and whose holder's
+// process died before it ended. It is failed and never run again.
+const AgentInterrupted = "interrupted"
+
 // Command is an item of the command queue: work asked for on a task (or, with TaskID "", on
 // the repository), run later by a worker. Key names its input: at most one command of a key
 // is queued or running in a repository. ClaimedAt, StartedAt and EndedAt are zero until the
@@ -88,7 +92,8 @@ func (s *Store) withCommandScope(args ...any) []any {
 
 // QueueCommand queues the command spec at at and returns its id. When a command of the same
 // key is already queued or running in the repository, it adds none and returns the id of that
-// command with queued false.
+// command with queued false. For an agent command it calls EndDeadAgents first, so the command
+// returned is never one that a dead process left running.
 func (s *Store) QueueCommand(ctx context.Context, spec QueueSpec, at time.Time) (id int64, queued bool, err error) {
 	kind, taskID := spec.Kind, spec.TaskID
 	switch kind {
@@ -109,6 +114,11 @@ func (s *Store) QueueCommand(ctx context.Context, spec QueueSpec, at time.Time) 
 	}
 	if !json.Valid(input) {
 		return 0, false, fmt.Errorf("queue %s command on %s: the input is not valid JSON; pass a JSON document", kind, taskID)
+	}
+	if kind == CommandAgent {
+		if err := s.EndDeadAgents(ctx, at); err != nil {
+			return 0, false, fmt.Errorf("queue %s command on %s: %w", kind, taskID, err)
+		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
