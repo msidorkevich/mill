@@ -30,7 +30,7 @@ var (
 // the task looped on, sets taskID pending with reason and records a task-status and a
 // loop-dependency-added event, in one transaction. It is allowed once per task. Both tasks
 // must be in the same goal and repository, depID must be verified or published (published,
-// ci-green, ci-red), taskID must not depend on depID yet and the new edge must not create a
+// ci-green, ci-red, mergeable), taskID must not depend on depID yet and the new edge must not create a
 // cycle. Each refusal returns its own exported error and changes nothing.
 func (s *Store) AddLoopDependency(ctx context.Context, taskID, depID string, files []string, reason string) error {
 	goalID, _ := SplitTaskID(taskID)

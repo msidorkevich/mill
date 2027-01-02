@@ -100,7 +100,8 @@ func TestTaskStatusPathBetweenEarlierStatusesAvoidsCIStatuses(t *testing.T) {
 			if err != nil {
 				continue // landed and dropped lead nowhere
 			}
-			if slices.Contains(path, TaskCIGreen) || slices.Contains(path, TaskCIRed) {
+			if slices.Contains(path, TaskCIGreen) || slices.Contains(path, TaskCIRed) ||
+				slices.Contains(path, TaskMergeable) {
 				t.Errorf("TaskStatusPath(%s, %s) = %v, goes through a CI status", from, to, path)
 			}
 		}

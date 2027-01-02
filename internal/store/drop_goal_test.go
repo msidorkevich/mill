@@ -93,7 +93,7 @@ func TestDropGoalRecordsTaskAndGoalEvents(t *testing.T) {
 func TestDropGoalRefusesUnlandedWorkAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, st := range []string{TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskRunning, TaskFailed} {
+	for _, st := range []string{TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable, TaskRunning, TaskFailed} {
 		s := newStore(t)
 		g := depsGoal(t, s)
 		dropGoalSet(t, s, g, map[string]string{"a": st, "b": TaskBlocked, "c": TaskPending})

@@ -23,6 +23,7 @@ const (
 	TaskPublished = "published" // published, with CI running or not recorded yet
 	TaskCIGreen   = "ci-green"  // published; the latest final CI result for the published head is success
 	TaskCIRed     = "ci-red"    // published; the latest final CI result for the published head is failure
+	TaskMergeable = "mergeable" // published; CI is green and the keeper marked the PR ready for review at the published head
 	TaskLanded    = "landed"
 	TaskBlocked   = "blocked"
 	TaskFailed    = "failed"
@@ -39,11 +40,11 @@ func Done(status string) bool {
 	return IsPublished(status)
 }
 
-// IsPublished reports whether status is one of the published statuses: published, ci-green or
-// ci-red.
+// IsPublished reports whether status is one of the published statuses: published, ci-green,
+// ci-red or mergeable.
 func IsPublished(status string) bool {
 	switch status {
-	case TaskPublished, TaskCIGreen, TaskCIRed:
+	case TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable:
 		return true
 	}
 	return false
@@ -1144,7 +1145,7 @@ func (s *Store) MaxAttemptN(ctx context.Context, taskID string) (int, error) {
 }
 
 // TaskStatuses lists every valid task status.
-var TaskStatuses = []string{TaskPending, TaskRunning, TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskLanded, TaskBlocked, TaskFailed, TaskDropped}
+var TaskStatuses = []string{TaskPending, TaskRunning, TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable, TaskLanded, TaskBlocked, TaskFailed, TaskDropped}
 
 // TaskSummary is a task with its aggregated attempts and spend.
 type TaskSummary struct {
@@ -1168,7 +1169,7 @@ func (s *Store) TaskSummaries(ctx context.Context, status string) ([]TaskSummary
 // PublishedSummaries lists the tasks in any published status (see IsPublished) as
 // TaskSummaries lists them.
 func (s *Store) PublishedSummaries(ctx context.Context) ([]TaskSummary, error) {
-	return s.taskSummaries(ctx, `t.status IN (?, ?, ?)`, TaskPublished, TaskCIGreen, TaskCIRed)
+	return s.taskSummaries(ctx, `t.status IN (?, ?, ?, ?)`, TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable)
 }
 
 // taskSummaries lists the tasks t of the store's repository that match the SQL condition cond
@@ -1364,7 +1365,7 @@ type AbandonedUsage struct {
 
 // RecoverInterrupted repairs the state a killed run left behind: running tasks go back to
 // pending (approval cleared), or, when a killed fixer recorded a return_status, back to that
-// status (verified, published, ci-green or ci-red) with their approval kept, and running attempts become abandoned, in one transaction, recording the usage
+// status (verified, published, ci-green, ci-red or mergeable) with their approval kept, and running attempts become abandoned, in one transaction, recording the usage
 // given per attempt id (attempts not in usage keep the usage recorded while they ran), and task claims of dead
 // processes are deleted. It records a task-recovered event
 // per task. A running goal none of whose tasks is still running or held by a live claim goes
@@ -1426,8 +1427,11 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 			to, steps = TaskVerified, []string{TaskVerified}
 		case IsPublished(ret):
 			// running goes to published through verified, as a fixer that succeeds does, and
-			// from there to the CI status it had.
+			// from there to the CI status it had; mergeable is reached only from ci-green.
 			to, steps = ret, []string{TaskVerified, TaskPublished}
+			if ret == TaskMergeable {
+				steps = append(steps, TaskCIGreen)
+			}
 			if ret != TaskPublished {
 				steps = append(steps, ret)
 			}

@@ -26,8 +26,8 @@ func (s *Store) ReviewTasks(ctx context.Context) ([]ReviewTask, error) {
 		COALESCE((SELECT b.published_ref FROM branches b WHERE b.task_id = t.id), ''),
 		t.approved_at, t.approved_attempt
 		FROM tasks t LEFT JOIN attempts a ON a.task_id = t.id
-		WHERE t.status IN (?, ?, ?, ?) AND `+s.repoCond("t.repo_root")+`
-		GROUP BY t.id ORDER BY t.created_at, t.id`, s.withRepo(TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed)...)
+		WHERE t.status IN (?, ?, ?, ?, ?) AND `+s.repoCond("t.repo_root")+`
+		GROUP BY t.id ORDER BY t.created_at, t.id`, s.withRepo(TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable)...)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +110,9 @@ func onHoldReason(id string) string {
 // held by id, with the status it goes back to on release (return_status: its status when
 // verified or published, see IsPublished, else empty) and the display reason "on hold: dependency <id> was
 // rejected". A descendant already held by another rejected task keeps its return status; a
-// descendant that was itself rejected stays held by its own rejection. A descendant running
+// descendant that was itself rejected stays held by its own rejection. The approvals of the
+// rejected task and of the held descendants are cleared, except that a descendant whose return
+// status is a published one keeps its approval: its release restores it as it was. A descendant running
 // under a live claim of a process other than c is skipped and left unchanged. The descendants
 // are read and changed in one transaction, with a task-status event for each change.
 func (s *Store) RejectTask(ctx context.Context, c Claimer, id, reason string) (RejectResult, error) {
@@ -155,6 +157,9 @@ func (s *Store) RejectTask(ctx context.Context, c Claimer, id, reason string) (R
 		if err := s.appendEventTx(ctx, tx, "task-status", g, tid,
 			map[string]string{"status": TaskBlocked, "phase": "", "reason": why}); err != nil {
 			return err
+		}
+		if IsPublished(returnStatus) {
+			return nil
 		}
 		return s.clearApprovalTx(ctx, tx, g, tid, why)
 	}

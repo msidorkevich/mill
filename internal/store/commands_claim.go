@@ -66,7 +66,7 @@ func holderClaim(taskID, holder string) TaskClaim {
 // taken.
 //
 // Commands come in this order: first those with a priority above 0 or whose task is verified
-// or published (published, ci-green or ci-red) at the claim; then by queued_at and id. A command whose task already has a
+// or published (published, ci-green, ci-red or mergeable) at the claim; then by queued_at and id. A command whose task already has a
 // running command is not taken, with two exceptions: a gate command waits only for a running
 // gate command of its task, and an agent command only for a running agent or gate command.
 //
@@ -158,8 +158,8 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT c.id, c.kind, c.task_id FROM commands c LEFT JOIN tasks t ON t.id = c.task_id
 		WHERE c.status = ? AND `+s.commandCond("c.")+`
-		ORDER BY CASE WHEN c.priority > 0 OR (c.task_id != '' AND t.status IN (?, ?, ?, ?)) THEN 0 ELSE 1 END, c.queued_at, c.id`,
-		append(s.withCommandScope(CommandQueued), TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed)...)
+		ORDER BY CASE WHEN c.priority > 0 OR (c.task_id != '' AND t.status IN (?, ?, ?, ?, ?)) THEN 0 ELSE 1 END, c.queued_at, c.id`,
+		append(s.withCommandScope(CommandQueued), TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable)...)
 	if err != nil {
 		return Command{}, false, fmt.Errorf("claim command: list the queue: %w; check that the mill database is readable and retry", err)
 	}

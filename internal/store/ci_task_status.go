@@ -22,10 +22,10 @@ func ciTaskStatus(state string) string {
 // SetCIStatus sets published task id (see IsPublished) to ci-green or ci-red from the CI
 // result state ("success" or "failure") of commit sha, records a task-status event and
 // returns true. It changes nothing and returns false without an error when the task already
-// has that status or is not published, when sha is not the published head of its branch, or
-// when state is not final. The check and the write share one transaction, so a task published
-// again, landed or sent back meanwhile never gets a status from an older head. The task's
-// approval is kept.
+// has that status or is not published, when state is success and the task is mergeable (which
+// already means green CI), when sha is not the published head of its branch, or when state is
+// not final. The check and the write share one transaction, so a task published again, landed
+// or sent back meanwhile never gets a status from an older head. The task's approval is kept.
 func (s *Store) SetCIStatus(ctx context.Context, id, sha, state string) (changed bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -48,6 +48,9 @@ func (s *Store) SetCIStatus(ctx context.Context, id, sha, state string) (changed
 	}
 	to := ciTaskStatus(state)
 	if to == "" || to == from || !IsPublished(from) || sha == "" || sha != published {
+		return false, nil
+	}
+	if from == TaskMergeable && to == TaskCIGreen {
 		return false, nil
 	}
 	_, g, err := s.setTaskStatusTx(ctx, tx, id, to, "", "", statusOpts{})

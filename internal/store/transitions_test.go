@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 )
 
 var allTaskStatuses = []string{TaskPending, TaskRunning, TaskVerified, TaskPublished, TaskCIGreen,
-	TaskCIRed, TaskLanded, TaskBlocked, TaskFailed, TaskDropped}
+	TaskCIRed, TaskMergeable, TaskLanded, TaskBlocked, TaskFailed, TaskDropped}
 
 func TestLegalTaskTransitionAcceptsSameStatus(t *testing.T) {
 	for _, st := range allTaskStatuses {
@@ -90,6 +91,19 @@ func TestLegalTaskTransitionFollowsHarnessFlows(t *testing.T) {
 	} {
 		if got := LegalTaskTransition(c.from, c.to); got != c.want {
 			t.Errorf("LegalTaskTransition(%s, %s) = %v, want %v", c.from, c.to, got, c.want)
+		}
+	}
+}
+
+func TestMergeableIsReachedOnlyFromCIGreenAndBlocked(t *testing.T) {
+	from := []string{TaskMergeable, TaskCIGreen, TaskBlocked}
+	to := []string{TaskMergeable, TaskRunning, TaskVerified, TaskLanded, TaskBlocked, TaskPending, TaskCIRed, TaskPublished}
+	for _, st := range allTaskStatuses {
+		if got, want := LegalTaskTransition(st, TaskMergeable), slices.Contains(from, st); got != want {
+			t.Errorf("LegalTaskTransition(%s, mergeable) = %v, want %v", st, got, want)
+		}
+		if got, want := LegalTaskTransition(TaskMergeable, st), slices.Contains(to, st); got != want {
+			t.Errorf("LegalTaskTransition(mergeable, %s) = %v, want %v", st, got, want)
 		}
 	}
 }

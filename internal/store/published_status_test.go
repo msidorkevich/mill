@@ -6,10 +6,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // spsStatuses are the published statuses.
-var spsStatuses = []string{TaskPublished, TaskCIGreen, TaskCIRed}
+var spsStatuses = []string{TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable}
 
 // spsEach runs f in a parallel subtest for each published status.
 func spsEach(t *testing.T, f func(t *testing.T, status string)) {
@@ -41,6 +42,12 @@ func TestRestackAndFlakyHoldsKeepTheExactPublishedStatus(t *testing.T) {
 			if tk.Status != TaskBlocked || tk.RestackBlockedFrom != status || !tk.Approved {
 				t.Errorf("%s = %s restack_from=%q approved=%v; want blocked, %s, approved",
 					id, tk.Status, tk.RestackBlockedFrom, tk.Approved, status)
+			}
+			if err := s.SetTaskStatus(ctx, id, tk.RestackBlockedFrom, "", ""); err != nil {
+				t.Fatal(err)
+			}
+			if tk := fixerReturnGet(t, s, id); tk.Status != status || !tk.Approved {
+				t.Errorf("%s restored = %s approved=%v; want %s, approved", id, tk.Status, tk.Approved, status)
 			}
 		}
 	})
@@ -96,22 +103,65 @@ func TestRecoverInterruptedRestoresTheExactPublishedStatusOfAKilledFixer(t *test
 	})
 }
 
-func TestReopenRestoresTheExactPublishedStatusOfHeldDescendants(t *testing.T) {
+func TestReopenRestoresTheExactPublishedStatusAndApprovalOfHeldDescendants(t *testing.T) {
 	t.Parallel()
 	spsEach(t, func(t *testing.T, status string) {
 		ctx := context.Background()
 		s := newStore(t)
 		holdsGoalTasks(t, s, []string{"a", "b"}, [][2]string{{"b", "a"}})
 		storeSeedStatus(t, s, "g/a", TaskVerified)
+		storeSeedStatus(t, s, "g/b", TaskVerified)
+		approve(t, s, "g/b", 1)
 		storeSeedStatus(t, s, "g/b", status)
 		if _, err := s.RejectTask(ctx, Claimer{}, "g/a", "rejected"); err != nil {
 			t.Fatal(err)
 		}
 		holdsWant(t, s, map[string]holdsState{"g/b": {TaskBlocked, "g/a", status}})
+		assertApproved(t, s, "g/b", 1)
 		if _, err := s.ReopenRejected(ctx, "g/a"); err != nil {
 			t.Fatal(err)
 		}
 		holdsWant(t, s, map[string]holdsState{"g/a": {TaskPending, "", ""}, "g/b": {status, "", ""}})
+		assertApproved(t, s, "g/b", 1)
+	})
+}
+
+func TestPublishedDescendantOfTwoRejectedTasksKeepsItsApproval(t *testing.T) {
+	t.Parallel()
+	spsEach(t, func(t *testing.T, status string) {
+		ctx := context.Background()
+		s := newStore(t)
+		holdsGoalTasks(t, s, []string{"a", "b", "c"}, [][2]string{{"c", "a"}, {"c", "b"}})
+		storeSeedStatus(t, s, "g/a", TaskVerified)
+		storeSeedStatus(t, s, "g/b", TaskVerified)
+		storeSeedStatus(t, s, "g/c", TaskVerified)
+		approve(t, s, "g/c", 1)
+		storeSeedStatus(t, s, "g/c", status)
+		for _, id := range []string{"g/a", "g/b"} {
+			if _, err := s.RejectTask(ctx, Claimer{}, id, "rejected"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, id := range []string{"g/b", "g/a"} {
+			holdsWant(t, s, map[string]holdsState{"g/c": {TaskBlocked, id, status}})
+			if _, err := s.ReopenRejected(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		holdsWant(t, s, map[string]holdsState{"g/c": {status, "", ""}})
+		assertApproved(t, s, "g/c", 1)
+	})
+}
+
+func TestRejectTaskClearsTheApprovalOfAPublishedTaskItself(t *testing.T) {
+	t.Parallel()
+	spsEach(t, func(t *testing.T, status string) {
+		s := newStore(t)
+		fixerReturnApproved(t, s, "a", status, "sha")
+		if _, err := s.RejectTask(context.Background(), Claimer{}, "a", "rejected"); err != nil {
+			t.Fatal(err)
+		}
+		assertCleared(t, s, "a")
 	})
 }
 
@@ -124,7 +174,7 @@ func TestReviewTasksAndPublishedSummariesListEveryPublishedStatus(t *testing.T) 
 	all := repoScopeOpen(t, path, Repo{}, nil)
 	// The clock is fixed, so each listing orders by id.
 	for id, status := range map[string]string{
-		"t1": TaskCIRed, "t2": TaskVerified, "t3": TaskPublished, "t4": TaskCIGreen, "t5": TaskLanded, "t6": TaskBlocked, "t7": TaskPending,
+		"t1": TaskCIRed, "t2": TaskVerified, "t3": TaskPublished, "t4": TaskCIGreen, "t5": TaskLanded, "t6": TaskBlocked, "t7": TaskPending, "t8": TaskMergeable,
 	} {
 		statsModelsTask(t, a, id, "S", "low", status, statsModelsAttempt{1, RoleImplementer, "sonnet", 1.5})
 	}
@@ -135,9 +185,9 @@ func TestReviewTasksAndPublishedSummariesListEveryPublishedStatus(t *testing.T) 
 		s    *Store
 		want []string
 	}{
-		{"repository A", a, []string{"t1 ci-red", "t3 published", "t4 ci-green"}},
+		{"repository A", a, []string{"t1 ci-red", "t3 published", "t4 ci-green", "t8 mergeable"}},
 		{"repository B", b, []string{"u1 ci-green"}},
-		{"unscoped", all, []string{"t1 ci-red", "t3 published", "t4 ci-green", "u1 ci-green"}},
+		{"unscoped", all, []string{"t1 ci-red", "t3 published", "t4 ci-green", "t8 mergeable", "u1 ci-green"}},
 	} {
 		sums, err := c.s.PublishedSummaries(ctx)
 		if err != nil {
@@ -163,7 +213,7 @@ func TestReviewTasksAndPublishedSummariesListEveryPublishedStatus(t *testing.T) 
 	for _, r := range review {
 		got = append(got, r.ID+" "+r.Status)
 	}
-	if want := []string{"t1 ci-red", "t2 verified", "t3 published", "t4 ci-green"}; !slices.Equal(got, want) {
+	if want := []string{"t1 ci-red", "t2 verified", "t3 published", "t4 ci-green", "t8 mergeable"}; !slices.Equal(got, want) {
 		t.Errorf("ReviewTasks = %v, want %v", got, want)
 	}
 }
@@ -179,14 +229,14 @@ func TestStatsCountEveryPublishedStatusAsPassedAndFinished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stats) != 1 || stats[0].Tasks != 3 || stats[0].FirstAttemptPass != 1 {
-		t.Errorf("ModelStats = %+v; want one group of 3 tasks that all passed at the first attempt", stats)
+	if len(stats) != 1 || stats[0].Tasks != 4 || stats[0].FirstAttemptPass != 1 {
+		t.Errorf("ModelStats = %+v; want one group of 4 tasks that all passed at the first attempt", stats)
 	}
 	costs, err := s.GroupTaskCosts(ctx, "S", "low", "sonnet")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []float64{1, 2, 3}; !slices.Equal(costs, want) {
+	if want := []float64{1, 2, 3, 4}; !slices.Equal(costs, want) {
 		t.Errorf("GroupTaskCosts = %v, want %v", costs, want)
 	}
 }
@@ -204,5 +254,31 @@ func TestDropRefusesEveryPublishedStatus(t *testing.T) {
 		if st, _ := taskStatus(t, s, "a"); st != status {
 			t.Errorf("a = %s after a refused drop, want %s", st, status)
 		}
+	})
+}
+
+func TestClaimCommandTakesTheGateOfEveryPublishedStatusFirst(t *testing.T) {
+	t.Parallel()
+	spsEach(t, func(t *testing.T, status string) {
+		s := claimStore(t, nil, "impl", "pub")
+		cqSetStatus(t, s, "impl", TaskRunning)
+		cqSetStatus(t, s, "pub", status)
+		kwQueue(t, s, CommandGate, "impl", kwcAt)
+		newer, _ := kwQueue(t, s, CommandGate, "pub", kwcAt.Add(time.Minute))
+		if w, ok := cqClaimAs(t, s, kwcClaimer(101), ClaimAll()); !ok || w.ID != newer {
+			t.Fatalf("claimed %+v, %v; want the %s task's gate %d", w, ok, status, newer)
+		}
+	})
+}
+
+func TestGoalUnblockCountsEveryPublishedStatusAsSettled(t *testing.T) {
+	t.Parallel()
+	spsEach(t, func(t *testing.T, status string) {
+		s := newStore(t)
+		unblockGoalSetup(t, s, []string{"a", "b"}, map[string]string{"g/a": TaskBlocked, "g/b": status})
+		if err := s.SetTaskStatus(context.Background(), "g/a", TaskVerified, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		unblockGoalWant(t, s, GoalDone)
 	})
 }

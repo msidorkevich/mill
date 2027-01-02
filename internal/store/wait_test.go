@@ -110,7 +110,7 @@ func swtCheckSummary(t *testing.T, s *Store, id, status string, want *Wait) {
 
 func TestWaitIsStoredAndReturnedWithItsText(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{TaskPending, TaskPublished, TaskCIGreen, TaskCIRed} {
+	for _, status := range []string{TaskPending, TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable} {
 		t.Run(status, func(t *testing.T) {
 			t.Parallel()
 			s := repoScopeSetup(t, nil).a
@@ -203,7 +203,7 @@ func TestWaitRefusesUnknownTaskOtherRepositoryAndUnknownKind(t *testing.T) {
 
 func TestWaitClearedByEveryStatusChange(t *testing.T) {
 	t.Parallel()
-	for _, from := range []string{TaskPending, TaskPublished, TaskCIGreen, TaskCIRed} {
+	for _, from := range []string{TaskPending, TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable} {
 		for _, to := range append([]string{from}, NextTaskStatuses(from)...) {
 			t.Run(from+"-"+to, func(t *testing.T) {
 				t.Parallel()
