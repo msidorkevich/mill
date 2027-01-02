@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -28,7 +29,12 @@ func commandRows(ctx context.Context, s *store.Store, o Options) ([]Row, error) 
 	}
 	var out []Row
 	for _, c := range cmds {
-		r := Row{Kind: KindCommand, TaskID: c.TaskID, What: c.Kind, State: c.State, Holder: c.Holder}
+		r := Row{Kind: KindCommand, TaskID: c.TaskID, What: c.Kind, State: c.State, Holder: c.Holder, commandID: c.ID}
+		branches, probe := gatecmd.CombinedProbe(c)
+		if probe {
+			r.What = gatecmd.CombinedLabel
+			r.Branches = branches
+		}
 		switch {
 		case !c.StartedAt.IsZero():
 			r.Since = c.StartedAt
@@ -44,7 +50,7 @@ func commandRows(ctx context.Context, s *store.Store, o Options) ([]Row, error) 
 		out = append(out, r)
 		if c.State == store.CommandRunning && c.Step != "" {
 			out = append(out, Row{Kind: KindCommand, TaskID: c.TaskID, What: c.Step, State: c.State,
-				Holder: c.Holder, Since: c.StepSince})
+				Holder: c.Holder, Since: c.StepSince, Branches: r.Branches, step: true})
 		}
 	}
 	return out, nil
