@@ -7,8 +7,10 @@ import (
 	"time"
 )
 
-// untilFake returns a TB without a deadline, so its waits end only by their End.
+// untilFake returns a TB without a deadline, so its waits end by their End long before their
+// limit.
 func untilFake(t *testing.T) *hangFakeTB {
+	hangDefaultLimit(t)
 	return &hangFakeTB{TB: t}
 }
 
@@ -31,6 +33,7 @@ func wantEndedFailure(t *testing.T, returned bool, msg, ended, what string) {
 }
 
 func TestReceiveUntilReturnsTheValueThatArrivesBeforeTheEnd(t *testing.T) {
+	hangDefaultLimit(t)
 	ch := make(chan int)
 	end := make(chan struct{})
 	defer close(end)
@@ -74,6 +77,7 @@ func TestReceiveUntilKeepsTheHangLimitMessage(t *testing.T) {
 }
 
 func TestSendUntilReturnsWhenTheSendIsTaken(t *testing.T) {
+	hangDefaultLimit(t)
 	ch := make(chan int)
 	got := make(chan int, 1)
 	end := make(chan struct{})
@@ -120,6 +124,7 @@ func TestSendUntilKeepsAHangLimitMessage(t *testing.T) {
 }
 
 func TestEventuallyUntilReturnsWhenTheConditionBecomesTrue(t *testing.T) {
+	hangDefaultLimit(t)
 	var ready atomic.Bool
 	checked := make(chan struct{})
 	end := make(chan struct{})

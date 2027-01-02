@@ -4,15 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 )
 
-// HangLimitWithoutDeadline is what HangLimit returns when there is no deadline to derive it
-// from: the binary runs with -timeout=0, or the TB has no Deadline method.
+// HangLimitWithoutDeadline is what HangLimit returns when nothing else limits the wait: there
+// is no deadline (the binary runs with -timeout=0, or the TB has no Deadline method) and
+// MILL_TEST_HANG_LIMIT is 0.
 const HangLimitWithoutDeadline = 30 * time.Minute
 
 const (
+	// hangTestLimit is the per-test limit when hangTestLimitEnv is not set.
+	hangTestLimit = 3 * time.Minute
+	// hangTestLimitEnv names the variable that replaces hangTestLimit.
+	hangTestLimitEnv = "MILL_TEST_HANG_LIMIT"
 	// hangMargin is the most HangLimit keeps back before the deadline; with less than ten
 	// times as much left, it keeps back a tenth.
 	hangMargin = 30 * time.Second
@@ -23,44 +29,103 @@ const (
 )
 
 // HangLimit returns how long a test may wait for something before it has to be taken as
-// hung: the time left until shortly before the test binary's deadline (go test -timeout), so
-// the test can still fail with its own message and run its cleanups. It is always positive.
-// Without a deadline it is HangLimitWithoutDeadline.
+// hung: the per-test limit, or the time left until shortly before the test binary's deadline
+// (go test -timeout) when that is not more, so the test can still fail with its own message
+// and run its cleanups. It is always positive. It is measured from the moment of the call.
+//
+// The per-test limit is 3 minutes. MILL_TEST_HANG_LIMIT replaces it with a Go duration such
+// as "5m", and "0" removes it. Any other value fails the test and leaves the 3 minutes.
+// Without a deadline the result is the per-test limit, or HangLimitWithoutDeadline when there
+// is none.
 //
 // Use it instead of a fixed limit, which a loaded machine exceeds without anything hanging.
 func HangLimit(t testing.TB) time.Duration {
-	// testing.TB lacks Deadline; *testing.T has it.
-	if d, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
-		if deadline, ok := d.Deadline(); ok {
-			return hangLimitUntil(deadline, time.Now())
-		}
-	}
-	return HangLimitWithoutDeadline
+	t.Helper()
+	limit, _ := hangLimit(t)
+	return limit
 }
 
-// hangLimitUntil is HangLimit for a test binary that ends at deadline, seen at now.
+// hangLimit is HangLimit, also saying whether the per-test limit is what set it.
+func hangLimit(t testing.TB) (limit time.Duration, perTestWon bool) {
+	t.Helper()
+	perTest, err := hangParseTestLimit(os.Getenv(hangTestLimitEnv))
+	if err != nil {
+		// Not Fatalf: this may run on a goroutine other than the test's.
+		t.Errorf("%v", err)
+		perTest = hangTestLimit
+	}
+	var deadline time.Time
+	// testing.TB lacks Deadline; *testing.T has it.
+	if d, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
+		if at, ok := d.Deadline(); ok {
+			deadline = at
+		}
+	}
+	return hangPickLimit(perTest, deadline, time.Now())
+}
+
+// hangParseTestLimit turns the value of MILL_TEST_HANG_LIMIT into the per-test limit; zero
+// means there is none.
+func hangParseTestLimit(value string) (time.Duration, error) {
+	if value == "" {
+		return hangTestLimit, nil
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("testenv: invalid %s %q: set it to a Go duration such as \"5m\", or \"0\" for no per-test limit", hangTestLimitEnv, value)
+	}
+	return d, nil
+}
+
+// hangPickLimit is the limit of a wait that starts at now, and whether the per-test limit is
+// what set it. A zero perTest means no per-test limit, a zero deadline no deadline. On a tie
+// the deadline wins.
+func hangPickLimit(perTest time.Duration, deadline, now time.Time) (limit time.Duration, perTestWon bool) {
+	if deadline.IsZero() {
+		if perTest == 0 {
+			return HangLimitWithoutDeadline, false
+		}
+		return perTest, true
+	}
+	left := hangLimitUntil(deadline, now)
+	if perTest > 0 && perTest < left {
+		return perTest, true
+	}
+	return left, false
+}
+
+// hangLimitUntil is the limit that a test binary ending at deadline, seen at now, allows.
 func hangLimitUntil(deadline, now time.Time) time.Duration {
 	left := deadline.Sub(now)
 	return max(left-min(left/10, hangMargin), hangMinimum)
 }
 
-// HangDeadlineNote starts the line HangContext logs when its limit passes: the test then
+// HangTestLimitNote starts the line HangContext logs when the per-test limit passes.
+const HangTestLimitNote = "testenv: the per-test hang limit passed (set " + hangTestLimitEnv + " to raise it on a slow host)"
+
+// HangDeadlineNote starts the line HangContext logs when any other limit passes: the test then
 // failed because the test binary's deadline came near, which a hung test and a test that
 // started late on a loaded machine both reach.
 const HangDeadlineNote = "testenv: the hang limit passed shortly before the test binary's deadline (go test -timeout)"
 
 // HangContext returns a context that ends after HangLimit and is cancelled when the test
 // ends. Goroutines other than the test's wait with it, as they must not call Eventually or
-// Receive. When the limit passes while the test runs, it logs HangDeadlineNote, so the
-// failure the test reports then is read as reaching the binary's deadline.
+// Receive. When the limit passes while the test runs, it logs HangTestLimitNote if that was
+// the per-test limit and HangDeadlineNote otherwise, so the failure the test reports then is
+// read as reaching that limit or the binary's deadline.
 func HangContext(t testing.TB) context.Context {
-	limit := HangLimit(t)
+	t.Helper()
+	limit, perTestWon := hangLimit(t)
+	note := HangDeadlineNote
+	if perTestWon {
+		note = HangTestLimitNote
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	logged := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(logged)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			t.Logf("%s: waited %s", HangDeadlineNote, limit)
+			t.Logf("%s: waited %s", note, limit)
 		}
 	})
 	t.Cleanup(func() {
