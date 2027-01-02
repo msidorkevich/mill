@@ -256,33 +256,35 @@ func TestAgentRunIsInterruptedWhenTheContextEndsDuringTheAttempt(t *testing.T) {
 
 func TestAgentRunJoinsItsCommandOfADeadProcessAndSkipsOtherAttempts(t *testing.T) {
 	t.Parallel()
-	// An owner with pid 0 counts as a dead process.
-	dead := store.Claimer{Owner: "0-aa-bb", Command: "run"}
-	agents := store.ClaimFilter{Kinds: []string{store.CommandAgent}}
-	for name, claim := range map[string]func(*store.Store, context.Context) (store.Command, bool, error){
-		"left queued": nil,
-		"left claimed": func(s *store.Store, ctx context.Context) (store.Command, bool, error) {
-			return s.ClaimCommandPending(ctx, dead, testAt, agents)
-		},
+	for name, claim := range map[string]func(*store.Store, context.Context, store.Claimer, time.Time, ...store.ClaimFilter) (store.Command, bool, error){
+		"left queued":  nil,
+		"left claimed": (*store.Store).ClaimCommandPending,
+		"left running": (*store.Store).ClaimCommand,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			d := setup(t)
 			ctx := context.Background()
 			same := queueInput(t, d, input)
+			// Queued before the claim: queueing an agent command settles those of dead processes,
+			// which is left to Run here.
+			other := queueInput(t, d, Input{Task: input.Task, Attempt: 1, Role: input.Role})
 			if claim != nil {
-				if _, ok, err := claim(d.Store, ctx); err != nil || !ok {
+				// An owner with pid 0 counts as a dead process.
+				_, ok, err := claim(d.Store, ctx, store.Claimer{Owner: "0-aa-bb", Command: "run"}, testAt,
+					store.ClaimFilter{Kinds: []string{store.CommandAgent}, IDs: []int64{same}})
+				if err != nil || !ok {
 					t.Fatalf("claim = %v, %v; want the command", ok, err)
 				}
 			}
-			other := queueInput(t, d, Input{Task: input.Task, Attempt: 1, Role: input.Role})
+			// A started attempt of a dead process is never run again: a new command takes its place.
+			restarted := name == "left running"
 			runs := 0
+			var ran int64
 			if err := Run(ctx, d, input, 0, "", Job{Run: func(context.Context) (End, error) {
 				runs++
 				wantEnd(t, command(t, d, other), store.CommandSkipped, "superseded", "")
-				if c := active(t, d); c.ID != same {
-					t.Errorf("command %d runs; want the joined %d", c.ID, same)
-				}
+				ran = active(t, d).ID
 				return done, nil
 			}}); err != nil {
 				t.Fatal(err)
@@ -290,7 +292,13 @@ func TestAgentRunJoinsItsCommandOfADeadProcessAndSkipsOtherAttempts(t *testing.T
 			if runs != 1 {
 				t.Errorf("the attempt ran %d times; want once", runs)
 			}
-			wantEnd(t, command(t, d, same), store.CommandDone, done.Outcome, done.ResultRef)
+			if (ran != same) != restarted {
+				t.Errorf("command %d ran, the dead process left %d; want a new command: %v", ran, same, restarted)
+			}
+			if restarted {
+				wantEnd(t, command(t, d, same), store.CommandFailed, store.AgentInterrupted, "")
+			}
+			wantEnd(t, command(t, d, ran), store.CommandDone, done.Outcome, done.ResultRef)
 		})
 	}
 }
