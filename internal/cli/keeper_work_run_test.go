@@ -93,10 +93,22 @@ func kwrFixerHeld(t *testing.T, log string) bool {
 	return started == 1 && most == 1 && !strings.Contains(string(b), "e")
 }
 
-// kwrRunning lists the keeper work items running for a task, as "kind task". The fixer of p
-// runs in p's queued gate (red at the restacked head) or ci-fix item. Repository gates (no
-// task) are left out: the pass's combined check of the published branches queues one, which
-// may or may not still be running next to the fixer.
+// pruKeeperWork returns the commands of q that are not agents: an agent that runs has a command
+// of its own beside the keeper work it runs in.
+func pruKeeperWork(q []store.Command) []store.Command {
+	var out []store.Command
+	for _, c := range q {
+		if c.Kind != store.CommandAgent {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// kwrRunning lists the keeper work items running for a task, as "kind task", without the
+// agents. The fixer of p runs in p's queued gate (red at the restacked head) or ci-fix item.
+// Repository gates (no task) are left out: the pass's combined check of the published branches
+// queues one, which may or may not still be running next to the fixer.
 func kwrRunning(t *testing.T, s *store.Store) []string {
 	t.Helper()
 	q, err := s.CommandQueue(context.Background())
@@ -104,7 +116,7 @@ func kwrRunning(t *testing.T, s *store.Store) []string {
 		t.Fatal(err)
 	}
 	var out []string
-	for _, w := range q {
+	for _, w := range pruKeeperWork(q) {
 		if w.State == store.CommandRunning && w.TaskID != "" {
 			out = append(out, w.Kind+" "+w.TaskID)
 		}
@@ -193,7 +205,7 @@ func TestRunWatchDrainRunsFixerGateOnTheRunsGateWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fixer store.Command
-	for _, c := range q {
+	for _, c := range pruKeeperWork(q) {
 		if c.State == store.CommandRunning && c.TaskID == "g1/p" {
 			fixer = c
 		}

@@ -311,6 +311,8 @@ func TestCIMovesDuringCombinedQueuedCIFixWaitsNamingSlotHolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The held implementers of g2/x and g2/y have agent commands of their own.
+	q = pruKeeperWork(q)
 	if len(q) != 1 || q[0].Kind != store.CommandCIFix || q[0].TaskID != "g1/c" || !q[0].StartedAt.IsZero() {
 		t.Fatalf("keeper work = %+v, want c's CI fix claimed and not started", q)
 	}

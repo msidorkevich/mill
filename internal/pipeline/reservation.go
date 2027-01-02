@@ -3,7 +3,6 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -35,7 +34,7 @@ func (p *Pipeline) reserve(role runner.Role, size string) (need budget.Limits, w
 	return p.Cfg.AttemptBudget(size), "another attempt", "an attempt"
 }
 
-// agentStart is how startAttempt ended, or how runAttempt started the agent.
+// agentStart is how runAttempt started the agent, or why it did not.
 type agentStart struct {
 	id     int64  // the running attempt; 0 when the agent must not run
 	stop   string // why the agent must not run: the budget, "interrupted" or an expired login
@@ -43,56 +42,6 @@ type agentStart struct {
 	paused bool   // the run starts no more agents (ErrAgentsPaused)
 	waited bool   // the task waited for budget that running attempts reserved
 	reason string // the wait reason last shown
-}
-
-// startAttempt inserts the running attempt of the next agent of t, which runs role under
-// limits, when the task and goal budgets cover it and what the other running attempts may
-// still use (BG2). When only those attempts keep it from fitting, the task gives up its agent
-// slot and waits in PhaseBudgetWait until it fits or none of them runs. With restore the task
-// gets the phase and reason of t back after the wait; otherwise the caller sets them.
-// The caller passes the attempt to agent, or ends it with cancelStart.
-func (p *Pipeline) startAttempt(ctx context.Context, t store.Task, n int, role runner.Role, limits budget.Limits, restore bool) (st agentStart, err error) {
-	b := p.budgetStart(ctx, t, n, role, limits)
-	defer func() {
-		if restore && st.waited {
-			err = errors.Join(err, p.endBudgetWait(context.WithoutCancel(ctx), t))
-			if err != nil && st.id != 0 {
-				err = errors.Join(err, p.cancelStart(ctx, st.id))
-				st.id = 0
-			}
-		}
-	}()
-	slot := AgentSlotFrom(ctx)
-	for {
-		d, err := p.Store.StartAttemptInBudget(ctx, b)
-		if err == nil && d.Verdict == store.BudgetWait {
-			slot.Release()
-			d, err = p.waitForBudget(ctx, t, b, &st)
-			if err == nil && d.Verdict == store.BudgetFits {
-				// Checked again once the slot is held: another task may have started first.
-				if err = p.acquire(ctx, slot, role); err == nil {
-					continue
-				}
-				if errors.Is(err, ErrAgentsPaused) && ctx.Err() == nil {
-					st.paused, st.stop = true, AuthReason(p.runnerName(role))
-					return st, nil
-				}
-			}
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				st.stop = "interrupted"
-				return st, nil
-			}
-			return st, fmt.Errorf("start the %s of attempt %d: %w", role, n, err)
-		}
-		if d.Verdict == store.BudgetFits {
-			st.id = d.AttemptID
-			return st, nil
-		}
-		err = p.blockStart(ctx, t, role, d, &st)
-		return st, err
-	}
 }
 
 // budgetStart is what the budgets are asked before the agent of attempt n of t, which runs
@@ -129,27 +78,9 @@ func (p *Pipeline) cancelStart(ctx context.Context, id int64) error {
 	return nil
 }
 
-// waitForBudget polls the budget check of b until it no longer says to wait, showing the task
-// in PhaseBudgetWait. A blocked task (one whose branch is being restacked) keeps its phase and
-// reason, which say why it is blocked.
-func (p *Pipeline) waitForBudget(ctx context.Context, t store.Task, b store.BudgetStart, st *agentStart) (store.BudgetDecision, error) {
-	for {
-		d, err := p.Store.CheckBudget(ctx, b)
-		if err != nil || d.Verdict != store.BudgetWait {
-			return d, err
-		}
-		if err := p.showBudgetWait(ctx, t, b, d, st); err != nil {
-			return d, err
-		}
-		select {
-		case <-ctx.Done():
-			return d, ctx.Err()
-		case <-time.After(p.budgetPoll()):
-		}
-	}
-}
-
-// showBudgetWait logs the wait once and keeps the task's phase and reason up to date.
+// showBudgetWait logs the wait once and keeps the task in PhaseBudgetWait with an up-to-date
+// reason. A blocked task (one whose branch is being restacked) keeps its phase and reason,
+// which say why it is blocked.
 func (p *Pipeline) showBudgetWait(ctx context.Context, t store.Task, b store.BudgetStart, d store.BudgetDecision, st *agentStart) error {
 	reason := p.budgetWaitReason(d)
 	if reason == st.reason {

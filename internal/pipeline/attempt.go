@@ -46,6 +46,18 @@ type attemptCommand struct {
 	err      error // why the agent could not run or failed; it also ends the command failed
 }
 
+// roleFix is the role of the agent command of a keeper fixer, whose attempt row has the role
+// implementer.
+const roleFix = "fix"
+
+// commandRole is the role of the agent command that runs role under ctx.
+func commandRole(ctx context.Context, role runner.Role) string {
+	if role == runner.RoleImplementer && fixerOrigin(ctx) {
+		return roleFix
+	}
+	return string(role)
+}
+
 // runAttempt runs the next agent of t, which runs role under limits, as an agent command of
 // the queue: the command stays queued while only running attempts keep the agent from fitting
 // the task and goal budgets (BG2), with the task in PhaseBudgetWait and its agent slot given
@@ -59,8 +71,8 @@ func (p *Pipeline) runAttempt(ctx context.Context, t store.Task, n int, role run
 		start: p.budgetStart(ctx, t, n, role, limits), slot: AgentSlotFrom(ctx)}
 	// Check reads the budget only every budgetPoll, so the shorter poll serves both.
 	d := agentcmd.Deps{Store: p.Store, Now: p.now, Poll: min(p.budgetPoll(), p.gateAwaitPoll())}
-	in := agentcmd.Input{Task: t.ID, Attempt: n, Role: string(role)}
-	err := agentcmd.Run(ctx, d, in, 0, fmt.Sprintf("run the %s of attempt %d", role, n),
+	in := agentcmd.Input{Task: t.ID, Attempt: n, Role: commandRole(ctx, role)}
+	err := agentcmd.Run(ctx, d, in, 0, fmt.Sprintf("run the %s of attempt %d", in.Role, n),
 		agentcmd.Job{Runner: p.runnerName(role), Check: a.check, Run: a.run})
 	switch {
 	case err == nil:
