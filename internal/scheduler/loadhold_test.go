@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
@@ -159,43 +158,36 @@ func TestLoadHoldDelaysNextAgentPhaseOfRunningTask(t *testing.T) {
 	t.Parallel()
 	s, g := newGoal(t, task{id: "a"})
 	h := &lhHold{}
-	acquired := make(chan error, 1)
+	started := make(chan struct{})
 	run := func(ctx context.Context, id string) (pipeline.Outcome, error) {
-		if err := s.SetTaskStatus(context.WithoutCancel(ctx), id, store.TaskRunning, store.PhaseImplement, ""); err != nil {
+		bg := context.WithoutCancel(ctx)
+		if err := s.SetTaskStatus(bg, id, store.TaskRunning, store.PhaseImplement, ""); err != nil {
 			return pipeline.Outcome{}, err
 		}
-		slot := pipeline.AgentSlotFrom(ctx)
 		// The task enters its gate, which waits for load, and then needs its next agent.
-		slot.Release()
 		h.set(true, nil)
-		acquired <- slot.Acquire(ctx)
-		if err := s.SetTaskStatus(context.WithoutCancel(ctx), id, store.TaskVerified, "", ""); err != nil {
+		if _, err := agentPart(ctx, s, id, func(context.Context) error {
+			close(started)
+			return nil
+		}); err != nil {
 			return pipeline.Outcome{}, err
 		}
-		return pipeline.Outcome{Status: store.TaskVerified}, nil
+		return pipeline.Outcome{Status: store.TaskVerified}, s.SetTaskStatus(bg, id, store.TaskVerified, "", "")
 	}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: run, Out: out, Sleep: pollSleep, LoadHold: h.check}
-	// A running task waits for the hold on its own at the poll interval, not through Sleep.
-	ch := make(chan runResult, 1)
-	ended := swsGo("Scheduler.Run returned", func() {
-		rr, err := sch.Run(context.Background(), RunOptions{Goal: g, PollInterval: time.Millisecond})
-		var res Result
-		if len(rr.Goals) == 1 {
-			res = rr.Goals[0]
-		}
-		ch <- runResult{res, err}
-	})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 	h.lhAwaitCalls(t, 5, ended)
 	select {
-	case err := <-acquired:
-		t.Fatalf("the next agent phase took a slot while a gate waits for load (err %v)", err)
+	case <-started:
+		t.Fatal("the next agent started while a gate waits for load")
 	default:
 	}
-	h.set(false, nil)
-	if err := testenv.ReceiveUntil(t, "the next agent phase to start after the hold ended", acquired, ended); err != nil {
-		t.Fatalf("Acquire = %v", err)
+	if cmds := aexCommands(t, s, store.TaskID(g, "a")); len(cmds) != 1 || cmds[0].State != store.CommandQueued || cmds[0].Waiting != agentLoadHoldNote {
+		t.Fatalf("commands = %+v, want one queued that waits for load", cmds)
 	}
+	h.set(false, nil)
+	testenv.ReceiveUntil(t, "the next agent to start after the hold ended", started, ended)
 	r := wait(t, ch, out.String)
 	if r.err != nil || r.res.Status != store.GoalDone {
 		t.Fatalf("RunGoal = %+v, %v\n%s", r.res, r.err, out)

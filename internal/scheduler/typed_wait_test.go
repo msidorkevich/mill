@@ -45,7 +45,7 @@ func stwState(t *testing.T, s *store.Store, o Options, waits map[string]store.Wa
 	return &runState{o: RunOptions{Options: o}, waits: maps.Clone(waits)}
 }
 
-func TestSchedulerRecordsTypedWaitForSharedOwnsSlotAndInFlightLimit(t *testing.T) {
+func TestSchedulerRecordsTypedWaitForSharedOwnsAndInFlightLimit(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		owns                  []string
@@ -58,11 +58,6 @@ func TestSchedulerRecordsTypedWaitForSharedOwnsSlotAndInFlightLimit(t *testing.T
 				return store.Wait{Kind: store.WaitTask, Tasks: []string{a}, Detail: "pkg/a/x.go"}
 			},
 			text: func(a string) string { return "waiting: shares pkg/a/x.go with " + a + " (running)" }},
-		"no free agent slot": {owns: []string{"b.go"}, parallel: 1, in: 5,
-			want: func(string) store.Wait {
-				return store.Wait{Kind: store.WaitSlot, Ref: store.WaitSlotAgents, Limit: 1}
-			},
-			text: func(string) string { return "waiting for a free agent slot (max_parallel = 1)" }},
 		"max_in_flight": {owns: []string{"b.go"}, parallel: 1, in: 1,
 			want: func(string) store.Wait {
 				return store.Wait{Kind: store.WaitSlot, Ref: store.WaitSlotInFlight, Limit: 1}
@@ -109,7 +104,8 @@ func TestSchedulerRecordsTypedWaitForCIFix(t *testing.T) {
 	f := newFake(s, a)
 	kw := newFakeCommand(s)
 	kw.release <- nil
-	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, RunTask: f.run, Sleep: pollSleep}
+	lim := &liveCfgLimits{parallel: 1} // Run polls while it is full
+	sch := &Scheduler{Store: s, MaxParallel: 1, Limits: lim.get, RunTask: f.run, Sleep: pollSleep}
 	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, Commands: kw})
 	f.waitStartUntil(t, ended)
 	kwQueue(t, s, store.CommandCIFix, k)

@@ -25,7 +25,7 @@ func (s *AgentSlots) Free() bool {
 	a := s.a
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.held < a.max && a.waiting == 0
+	return a.held < a.max
 }
 
 // agentStart is a queued agent command that only room in flight and a slot keep from starting.
@@ -77,7 +77,8 @@ func (s *Scheduler) startAgents(ctx, bg context.Context, st *runState) error {
 			}
 			continue
 		}
-		note := st.runnerHoldNote(job.Runner)
+		_, running := st.running[c.TaskID]
+		note := st.runnerHoldNote(job.Runner, running)
 		if note == "" && job.Check != nil {
 			wait, err := job.Check(ctx)
 			if ctx.Err() != nil {
@@ -130,14 +131,17 @@ func (s *Scheduler) claimAgents(ctx, bg context.Context, st *runState, ready []a
 	for {
 		room := st.inFlight() < s.maxInFlight()
 		var ids []int64
-		var runner string
 		for _, r := range ready {
 			if room || st.countsInFlight(r.cmd.TaskID) {
-				ids, runner = append(ids, r.cmd.ID), r.job.Runner
+				ids = append(ids, r.cmd.ID)
 			}
 		}
-		// No runner of ready is paused, so any of them asks for a free slot.
-		if len(ids) == 0 || !st.slots.tryTake(runner) {
+		if len(ids) == 0 || st.ciFixTakesSlot(s.maxInFlight()) || !st.slots.tryTake() {
+			return ready, nil
+		}
+		if ctx.Err() != nil {
+			// The run ends, which may be what freed the slot: the commands stay queued.
+			st.slots.untake()
 			return ready, nil
 		}
 		cmd, ok, err := s.Store.ClaimCommandPending(bg, st.agentClaimer, s.now(),
@@ -149,17 +153,20 @@ func (s *Scheduler) claimAgents(ctx, bg context.Context, st *runState, ready []a
 			}
 			return ready, nil
 		}
-		ready = slices.DeleteFunc(ready, func(r agentStart) bool { return r.cmd.ID == cmd.ID })
-		if err := s.startAgent(ctx, bg, st, cmd); err != nil {
+		i := slices.IndexFunc(ready, func(r agentStart) bool { return r.cmd.ID == cmd.ID })
+		runner := ready[i].job.Runner
+		ready = slices.Delete(ready, i, i+1)
+		if err := s.startAgent(ctx, bg, st, cmd, runner); err != nil {
 			return ready, err
 		}
 	}
 }
 
-// startAgent runs the claimed command cmd, for which an agent slot is taken, in a goroutine
-// that gives the slot back and ends on st.done. A command-started event is appended first; when
-// that fails the command is queued again and the slot given back.
-func (s *Scheduler) startAgent(ctx, bg context.Context, st *runState, cmd store.Command) error {
+// startAgent runs the claimed command cmd, whose agent uses the named runner and for which an
+// agent slot is taken, in a goroutine that gives the slot back and ends on st.done. A
+// command-started event is appended first; when that fails the command is queued again and the
+// slot given back.
+func (s *Scheduler) startAgent(ctx, bg context.Context, st *runState, cmd store.Command, runner string) error {
 	if _, err := s.Store.AppendEvent(bg, "command-started", "", cmd.TaskID, map[string]string{
 		"kind": cmd.Kind, "key": cmd.Key, "task": cmd.TaskID, "holder": cmd.Holder,
 	}); err != nil {
@@ -171,10 +178,17 @@ func (s *Scheduler) startAgent(ctx, bg context.Context, st *runState, cmd store.
 		return err
 	}
 	st.agents[cmd.ID] = cmd
-	release := s.holdAwake(st.o.Options, cmd.TaskID+": "+cmd.Key)
+	release := func() {} // a running task holds the assertion for its attempts
+	if _, ok := st.running[cmd.TaskID]; !ok {
+		release = s.holdAwake(st.o.Options, cmd.TaskID+": "+cmd.Key)
+	}
 	go func() {
 		err := st.desk.Execute(ctx, agentcmd.Deps{Store: s.Store, Now: s.now}, cmd)
 		release()
+		if st.desk.Paused(runner) {
+			// Before the slot is free, so no ci-fix command takes it for an agent.
+			st.paused.Store(runner, true)
+		}
 		st.slots.release()
 		st.done <- finished{agent: &cmd, err: err}
 	}()
@@ -245,17 +259,19 @@ func (st *runState) countsInFlight(taskID string) bool {
 }
 
 // runnerHoldNote says why no agent of the named runner ("" when unknown) may start: runners
-// logged out, limited or paused. It is "" when one may.
-func (st *runState) runnerHoldNote(name string) string {
+// logged out, limited or paused. It is "" when one may. A limit does not hold the attempt of a
+// running task: the run waits for the reset, or ends, only once no task runs, so that attempt
+// starts, meets the limit itself and ends its task rate limited.
+func (st *runState) runnerHoldNote(name string, running bool) string {
 	holds := func(held string) bool { return name == "" || held == "" || held == name }
 	var why []string
 	if names := slices.DeleteFunc(st.authRunners(), func(n string) bool { return !holds(n) }); len(names) > 0 {
 		why = append(why, runnerNames(names)+" logged out")
 	}
-	if names := slices.DeleteFunc(st.limitedRunners(), func(n string) bool { return !holds(n) }); len(names) > 0 {
+	if names := slices.DeleteFunc(st.limitedRunners(), func(n string) bool { return !holds(n) }); len(names) > 0 && !running {
 		why = append(why, runnerNames(names)+" rate limited")
 	}
-	if len(why) == 0 && (st.desk.Paused(name) || st.slots.isPaused(name)) {
+	if len(why) == 0 && st.pausedRunner(name) {
 		why = append(why, runnerNames([]string{name})+" paused: it starts no more agents")
 	}
 	if len(why) == 0 {

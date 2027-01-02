@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,10 +14,10 @@ import (
 )
 
 // phased is a RunTask that moves each task through agent and gate phases on the test's
-// command, using the agent slot the scheduler passes like the pipeline does. A task starts in
-// an agent phase. Commands on its channel: "gate" releases the slot and enters the gate,
-// "agent" waits for a slot and enters an agent phase (a fix attempt or the verifier), and a
-// final status ends the run.
+// command, running each agent phase as an agent command like the pipeline does. A task starts
+// in an agent phase. Commands on its channel: "gate" ends the agent and enters the gate,
+// "agent" queues the next agent (a fix attempt or the verifier), and a final status ends the
+// run.
 type phased struct {
 	s      *store.Store
 	cmd    map[string]chan string
@@ -48,44 +49,42 @@ func (p *phased) count(agents, inFlight int) {
 
 func (p *phased) run(ctx context.Context, id string) (pipeline.Outcome, error) {
 	bg := context.WithoutCancel(ctx)
-	slot := pipeline.AgentSlotFrom(ctx)
-	p.count(1, 1)
-	if err := p.s.SetTaskStatus(bg, id, store.TaskRunning, store.PhaseImplement, ""); err != nil {
-		return pipeline.Outcome{}, err
-	}
-	p.events <- id + " agent"
-	inAgent := true
-	for {
-		var c string
+	p.count(0, 1)
+	defer p.count(0, -1)
+	next := func(ctx context.Context) string {
 		select {
-		case c = <-p.cmd[id]:
+		case c := <-p.cmd[id]:
+			return c
 		case <-ctx.Done():
-			c = store.TaskBlocked
+			return store.TaskBlocked
 		}
+	}
+	c := "agent"
+	for {
 		switch c {
 		case "gate":
-			p.count(-1, 0)
-			inAgent = false
-			slot.Release()
 			if err := p.s.SetTaskStatus(bg, id, store.TaskRunning, store.PhaseGate, ""); err != nil {
 				return pipeline.Outcome{}, err
 			}
 			p.events <- id + " gate"
+			c = next(ctx)
 		case "agent":
-			if err := slot.Acquire(ctx); err != nil {
+			ran, err := agentPart(ctx, p.s, id, func(ctx context.Context) error {
+				p.count(1, 0)
+				defer p.count(-1, 0)
+				if err := p.s.SetTaskStatus(bg, id, store.TaskRunning, store.PhaseImplement, ""); err != nil {
+					return err
+				}
+				p.events <- id + " agent"
+				c = next(ctx)
+				return nil
+			})
+			if !ran {
+				c, _ = notStarted(err)
+			} else if err != nil && ctx.Err() == nil {
 				return pipeline.Outcome{}, err
 			}
-			p.count(1, 0)
-			inAgent = true
-			if err := p.s.SetTaskStatus(bg, id, store.TaskRunning, store.PhaseImplement, ""); err != nil {
-				return pipeline.Outcome{}, err
-			}
-			p.events <- id + " agent"
 		default:
-			if inAgent {
-				p.count(-1, 0)
-			}
-			p.count(0, -1)
 			if err := p.s.SetTaskStatus(bg, id, c, "", ""); err != nil {
 				return pipeline.Outcome{}, err
 			}
@@ -100,6 +99,17 @@ func (p *phased) run(ctx context.Context, id string) (pipeline.Outcome, error) {
 func (p *phased) next(t *testing.T, end testenv.End) string {
 	t.Helper()
 	return testenv.ReceiveUntil(t, "a task to enter a phase", p.events, end)
+}
+
+// nextAgent returns the task of the next phase event, which must be the start of an agent.
+func (p *phased) nextAgent(t *testing.T, end testenv.End) string {
+	t.Helper()
+	ev := p.next(t, end)
+	id, ok := strings.CutSuffix(ev, " agent")
+	if !ok {
+		t.Fatalf("phase event = %q, want an agent to start", ev)
+	}
+	return id
 }
 
 func (p *phased) expect(t *testing.T, end testenv.End, want ...string) {
@@ -123,21 +133,23 @@ func TestAgentSlotIsFreeWhileTaskIsInGate(t *testing.T) {
 	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 3, RunTask: p.run, Sleep: pollSleep}
 	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
-	p.expect(t, ended, a+" agent", b+" agent")
-	// a enters its gate: its agent slot goes to c, a third task started while a is gated.
+	// All three start; which attempts are queued first is open. a and b name the two that run.
+	ids := []string{a, b, c}
+	a, b = p.nextAgent(t, ended), p.nextAgent(t, ended)
+	c = ids[slices.IndexFunc(ids, func(id string) bool { return id != a && id != b })]
+	// a enters its gate: its agent slot goes to c's queued attempt.
 	p.cmd[a] <- "gate"
 	p.expect(t, ended, a+" gate", c+" agent")
 	if st := status(t, s, a); st.Status != store.TaskRunning || st.Phase != store.PhaseGate {
 		t.Fatalf("a = %s/%s, want running in its gate", st.Status, st.Phase)
 	}
 
-	// a returns from its gate to a fix attempt while b and c run agents: it waits for a slot
-	// and runs only once b has ended.
+	// a returns from its gate to a fix attempt while b and c run agents: the attempt is queued
+	// and runs once b's agent has ended.
 	p.cmd[a] <- "agent"
+	steQueued(t, s, a, ended)
 	p.cmd[b] <- store.TaskVerified
-	if got := []string{p.next(t, ended), p.next(t, ended)}; got[0] != b+" end" || got[1] != a+" agent" {
-		t.Fatalf("phase events = %v, want b to end before a's fix attempt runs", got)
-	}
+	p.expect(t, ended, b+" end", a+" agent")
 	p.cmd[c] <- store.TaskVerified
 	p.cmd[a] <- store.TaskVerified
 
@@ -159,7 +171,10 @@ func TestInFlightTasksStayWithinMaxInFlight(t *testing.T) {
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, RunTask: p.run, Out: out, Sleep: pollSleep}
 	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
-	p.expect(t, ended, a+" agent")
+	// a and b start; which attempt is queued first is open. a names the one that runs.
+	if first := p.nextAgent(t, ended); first == b {
+		a, b = b, a
+	}
 	p.cmd[a] <- "gate"
 	p.expect(t, ended, a+" gate", b+" agent")
 	// a and b are both in their gates: the agent slot is free, but two tasks are in flight.
@@ -175,10 +190,9 @@ func TestInFlightTasksStayWithinMaxInFlight(t *testing.T) {
 	p.expect(t, ended, a+" end", c+" agent")
 	// b waits for c's slot to run its verifier.
 	p.cmd[b] <- "agent"
+	steQueued(t, s, b, ended)
 	p.cmd[c] <- store.TaskVerified
-	if got := []string{p.next(t, ended), p.next(t, ended)}; got[0] != c+" end" || got[1] != b+" agent" {
-		t.Fatalf("phase events = %v, want c to end before b's verifier runs", got)
-	}
+	p.expect(t, ended, c+" end", b+" agent")
 	p.cmd[b] <- store.TaskVerified
 
 	r := wait(t, ch)

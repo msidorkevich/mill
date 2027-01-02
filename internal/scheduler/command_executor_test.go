@@ -308,6 +308,9 @@ func TestCommandStartedAndEndedEventsAreAppendedOncePerCommand(t *testing.T) {
 		if err := json.Unmarshal(ev.Data, &d); err != nil {
 			t.Fatalf("event %s data %s: %v", ev.Kind, ev.Data, err)
 		}
+		if d["kind"] == store.CommandAgent {
+			continue // the attempts of the run's tasks
+		}
 		if d["kind"] != store.CommandGate || d["key"] == "" || d["task"] != ev.TaskID {
 			t.Fatalf("event %s data %v, want kind gate, a key and task %s", ev.Kind, d, ev.TaskID)
 		}

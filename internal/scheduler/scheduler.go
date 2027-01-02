@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/agentcmd"
@@ -57,9 +56,8 @@ const (
 // Scheduler runs the tasks of goals and single tasks.
 type Scheduler struct {
 	Store *store.Store
-	// MaxParallel bounds the tasks running an agent at the same time. A task in its gate (or
-	// waiting for a gate slot) holds no agent slot; the pipeline waits for one again before
-	// its next agent phase.
+	// MaxParallel bounds the agents running at the same time. A task holds no agent slot: each
+	// attempt is queued as an agent command, which takes one while it runs (startAgents).
 	MaxParallel int
 	// MaxInFlight bounds the tasks started and not yet finished, keeper work items included;
 	// zero means MaxParallel. A running task waiting for a gate slot or for load does not
@@ -123,7 +121,7 @@ type Scheduler struct {
 	Slots *AgentSlots
 	// LoadHold, when set, reports whether a gate waits for the machine load, or another
 	// reason holds new work (the battery below battery_min_level). While it does, the run
-	// starts no agent: no new task, and no next agent phase of a running task. Running
+	// starts no agent: no new task, and no queued attempt of a running task. Running
 	// agents and gates continue; the run asks again at its poll interval. An error is printed
 	// and holds the start too. Nil holds nothing.
 	LoadHold func(ctx context.Context) (bool, error)
@@ -269,28 +267,17 @@ func (s *Scheduler) logf(format string, a ...any) {
 	io.WriteString(s.Out, line)
 }
 
-// agentSlots are the run's max_parallel agent slots. A task that returns from its gate and
-// waits for a slot goes before a new start.
+// agentSlots are the run's max_parallel agent slots. Each running agent command and ci-fix
+// command holds one.
 type agentSlots struct {
-	mu      sync.Mutex
-	max     int
-	held    int
-	waiting int
-	// paused are the runners whose login expired: no agent of theirs starts any more. ""
-	// pauses every runner.
-	paused map[string]bool
-	free   chan struct{} // closed and replaced on every release
-	wake   chan struct{} // tells the run loop a slot was released; holds at most one signal
+	mu   sync.Mutex
+	max  int
+	held int
+	wake chan struct{} // tells the run loop a slot was released; holds at most one signal
 }
 
 func newAgentSlots(n int) *agentSlots {
-	return &agentSlots{max: n, paused: map[string]bool{}, free: make(chan struct{}), wake: make(chan struct{}, 1)}
-}
-
-// pausedLocked reports whether an agent of the named runner may not start. An unknown runner
-// ("") is paused by any pause.
-func (a *agentSlots) pausedLocked(name string) bool {
-	return a.paused[""] || a.paused[name] || (name == "" && len(a.paused) > 0)
+	return &agentSlots{max: n, wake: make(chan struct{}, 1)}
 }
 
 // heldCount is the number of slots held.
@@ -300,13 +287,6 @@ func (a *agentSlots) heldCount() int {
 	return a.held
 }
 
-// isPaused reports whether an agent of the named runner may not start.
-func (a *agentSlots) isPaused(name string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.pausedLocked(name)
-}
-
 // size is the number of slots.
 func (a *agentSlots) size() int {
 	a.mu.Lock()
@@ -314,85 +294,26 @@ func (a *agentSlots) size() int {
 	return a.max
 }
 
-// anyPaused reports whether some runner is paused.
-func (a *agentSlots) anyPaused() bool {
+// tryTake takes a slot when one is free.
+func (a *agentSlots) tryTake() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return len(a.paused) > 0
-}
-
-// tryTake takes a slot for a new task whose first agent runs on the named runner ("" when
-// unknown) when one is free, no running task waits for one and that runner is not paused.
-func (a *agentSlots) tryTake(name string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.held >= a.max || a.waiting > 0 || a.pausedLocked(name) {
+	if a.held >= a.max {
 		return false
 	}
 	a.held++
 	return true
 }
 
-// take waits for a free slot for an agent of the named runner ("" when unknown) or for ctx to
-// end. Once that runner is paused it returns pipeline.ErrAgentsPaused.
-func (a *agentSlots) take(ctx context.Context, name string) error {
-	a.mu.Lock()
-	a.waiting++
-	for a.held >= a.max || a.pausedLocked(name) {
-		if a.pausedLocked(name) {
-			a.waiting--
-			a.mu.Unlock()
-			return pipeline.ErrAgentsPaused
-		}
-		free := a.free
-		a.mu.Unlock()
-		select {
-		case <-free:
-		case <-ctx.Done():
-			a.mu.Lock()
-			a.waiting--
-			a.mu.Unlock()
-			return ctx.Err()
-		}
-		a.mu.Lock()
-	}
-	a.waiting--
-	a.held++
-	a.mu.Unlock()
-	return nil
-}
-
 // setMax resizes the slots to n. A slot held above the new size stays held until it is
-// released; only new takes wait for it. Growing wakes the takes that wait.
+// released; only new takes wait for it.
 func (a *agentSlots) setMax(n int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if n == a.max {
-		return
-	}
-	grow := n > a.max
 	a.max = n
-	if grow {
-		close(a.free)
-		a.free = make(chan struct{})
-	}
 }
 
-// pause stops every later start of an agent of the named runner ("" for every runner): tryTake
-// fails and take, including a take already waiting, returns pipeline.ErrAgentsPaused. Slots
-// already held stay held.
-func (a *agentSlots) pause(name string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.paused[name] {
-		return
-	}
-	a.paused[name] = true
-	close(a.free)
-	a.free = make(chan struct{})
-}
-
-// release gives a slot back and tells the run loop it can start another task.
+// release gives a slot back and tells the run loop it can start another agent.
 func (a *agentSlots) release() {
 	a.untake()
 	select {
@@ -401,18 +322,16 @@ func (a *agentSlots) release() {
 	}
 }
 
-// untake gives back a slot that poll took for a task it then could not start. It wakes a
-// task waiting for the slot but not the run loop, which would only poll again at once.
+// untake gives back a slot the run loop took for something it did not start, or has done. It
+// does not wake the loop, which would only poll again at once.
 func (a *agentSlots) untake() {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.held--
-	close(a.free)
-	a.free = make(chan struct{})
-	a.mu.Unlock()
 }
 
 // AgentSlots are a run's max_parallel agent slots, shared with other work in the same process
-// that runs an agent: a slot it holds is one the scheduler cannot give a task.
+// that runs an agent: a slot it holds is one the scheduler cannot give an attempt.
 type AgentSlots struct {
 	a *agentSlots
 }
@@ -421,73 +340,15 @@ type AgentSlots struct {
 // MaxParallel n.
 func NewAgentSlots(n int) *AgentSlots { return &AgentSlots{a: newAgentSlots(n)} }
 
-// TryTake takes a free slot without waiting. It fails (ok false) when every slot is held,
-// including one held by a task paused for its runner's login, or when a running task waits
-// for a slot. release gives the slot back and wakes the scheduler to start another task; it
-// is safe to call more than once.
+// TryTake takes a free slot without waiting. It fails (ok false) when every slot is held.
+// release gives the slot back and wakes the scheduler to start another agent; it is safe to
+// call more than once.
 func (s *AgentSlots) TryTake() (release func(), ok bool) {
-	a := s.a
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.held >= a.max || a.waiting > 0 {
+	if !s.a.tryTake() {
 		return nil, false
 	}
-	a.held++
 	var once sync.Once
-	return func() { once.Do(a.release) }, true
-}
-
-// taskSlot is one running task's pipeline.AgentSlot.
-type taskSlot struct {
-	slots *agentSlots
-	// hold, when set, waits until the run's load hold ends; it is called before a slot is
-	// taken again for the task's next agent phase.
-	hold func(ctx context.Context) error
-	mu   sync.Mutex
-	held bool
-	// free is set while the task holds no agent slot; read without mu, which AcquireFor holds
-	// while it waits.
-	free atomic.Bool
-	// ending is set once the task's run returned, before its slot is released.
-	ending atomic.Bool
-}
-
-func (t *taskSlot) Acquire(ctx context.Context) error { return t.AcquireFor(ctx, "") }
-
-// AcquireFor implements pipeline.RunnerSlot: it fails only when the named runner is paused.
-func (t *taskSlot) AcquireFor(ctx context.Context, runnerName string) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.held {
-		return nil
-	}
-	if t.hold != nil {
-		if err := t.hold(ctx); err != nil {
-			return err
-		}
-	}
-	if err := t.slots.take(ctx, runnerName); err != nil {
-		return err
-	}
-	t.held = true
-	t.free.Store(false)
-	return nil
-}
-
-// PauseAgents implements pipeline.AgentPauser: the run starts no more agents.
-func (t *taskSlot) PauseAgents() { t.slots.pause("") }
-
-// PauseRunner implements pipeline.RunnerPauser: the run starts no more agents of the runner.
-func (t *taskSlot) PauseRunner(name string) { t.slots.pause(name) }
-
-func (t *taskSlot) Release() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.held {
-		t.held = false
-		t.free.Store(true)
-		t.slots.release()
-	}
+	return func() { once.Do(s.a.release) }, true
 }
 
 type finished struct {
@@ -649,10 +510,12 @@ type ResultRunner interface {
 }
 
 // onLoop is ctx for what the run does on its own loop (Options.Reprepare, BaseCheck,
-// BringUpToDate, OnReachable). When the loop is what starts the queued gate commands (kw runs
-// them), the gate end is taken out of it: a gate there runs at once, as waiting for a queued
-// one would hold the loop that has to start it.
+// BringUpToDate, OnReachable). The loop is what starts the queued agent commands, so the desk
+// is taken out of it: an agent there runs at once, as waiting for a queued one would hold the
+// loop that has to start it. So is the gate end when the loop starts the queued gate commands
+// too (kw runs them).
 func onLoop(ctx context.Context, kw Commands) context.Context {
+	ctx = agentcmd.WithDesk(ctx, nil)
 	if !runsGates(kw) {
 		return ctx
 	}
@@ -812,6 +675,9 @@ type runState struct {
 	// read from its events once and forgotten when it is done.
 	doneBefore map[string]bool
 	slots      *agentSlots
+	// paused are the names of the runners paused at the desk ("" for every runner). One is
+	// added before the slot of the agent that found its login expired is free again.
+	paused sync.Map
 	// load is where the run stands with Scheduler.LoadHold.
 	load loadHold
 	// unreach is the hold after a task could not reach the API or origin; nil when none.
@@ -822,14 +688,16 @@ type runState struct {
 	// not red.
 	base *baseHold
 	// gateWaiting are the tasks whose stored phase, as the latest poll read it, is
-	// store.PhaseGateWait (and not inGate) or store.PhaseLoadWait; those running do not count in inFlight.
+	// store.PhaseGateWait (and not inGate) or store.PhaseLoadWait, and that have no attempt
+	// queued or running; those running do not count in inFlight.
 	gateWaiting map[string]bool
 	// inGate are the tasks in store.PhaseGateWait whose gate command a poll saw running (or
 	// queued with a gate slot free): they are in their gate and count in inFlight until they
 	// leave the phase.
 	inGate map[string]bool
-	// taskSlots are the agent slots of the running tasks.
-	taskSlots map[string]*taskSlot
+	// gatePhase are the tasks the latest poll read in their gate (store.PhaseGate or inGate),
+	// without an attempt queued or running.
+	gatePhase map[string]bool
 }
 
 // inFlight is the number of tasks, keeper work items and agent commands of neither that are
@@ -878,35 +746,32 @@ func (st *runState) gateWaitingRunning() int {
 	return n
 }
 
-// slotFreedNotWaiting reports whether a running task that is not ending holds no agent slot
-// and the latest poll did not see it waiting for a gate or for load: it may be about to, which
-// makes room in flight.
-func (st *runState) slotFreedNotWaiting() bool {
+// gateRunning reports whether the latest poll saw a running task in its gate: it may next wait
+// for load or for a gate slot, which makes room in flight.
+func (st *runState) gateRunning() bool {
 	for id := range st.running {
-		if sl := st.taskSlots[id]; sl != nil && sl.free.Load() && !sl.ending.Load() && !st.gateWaiting[id] {
+		if st.gatePhase[id] {
 			return true
 		}
 	}
 	return false
 }
 
-// waitFull waits, while max_in_flight is reached, for a task or keeper work item to end. It
-// returns false instead once a running task gave back its agent slot without ending: it may be
-// on its way to waiting for a gate, which the next poll sees. So it does when the desk wakes
-// the run: an attempt of a task in flight may start.
+// waitFull waits, while max_in_flight is reached, for a task, a keeper work item or an agent
+// to end. It returns false instead when the desk wakes the run, as an attempt of a task in
+// flight may start, and after the poll interval: a running task may have gone to its gate,
+// which only its stored phase tells. That interval is timed here, not by Sleep: nothing a poll
+// then starts waits for time to pass.
 func (st *runState) waitFull() (finished, bool) {
-	for {
-		select {
-		case f := <-st.done:
-			return f, true
-		case <-st.slots.wake:
-			if st.slotFreedNotWaiting() {
-				return finished{}, false
-			}
-		case <-st.desk.Wake():
-			return finished{}, false
-		}
+	t := time.NewTimer(st.o.PollInterval)
+	defer t.Stop()
+	select {
+	case f := <-st.done:
+		return f, true
+	case <-st.desk.Wake():
+	case <-t.C:
 	}
+	return finished{}, false
 }
 
 // active is the number of tasks, keeper work items and agent commands started and not yet
@@ -925,6 +790,44 @@ func (st *runState) heldRunner(name string) bool {
 	_, l := st.limits[name]
 	_, any := st.limits[""]
 	return l || any || st.auth[name] || st.auth[""]
+}
+
+// pausedRunner reports whether the desk starts no more agents of the named runner. An unknown
+// runner ("") is paused by any pause.
+func (st *runState) pausedRunner(name string) bool {
+	return st.desk.Paused(name) || (name == "" && st.anyPaused())
+}
+
+// anyPaused reports whether some runner is paused at the desk.
+func (st *runState) anyPaused() bool {
+	found := false
+	st.paused.Range(func(_, _ any) bool {
+		found = true
+		return false
+	})
+	return found
+}
+
+// pauseRunner lets the named runner ("" for every runner) start no more agents: its queued
+// attempts are refused, which puts their tasks back to pending.
+func (st *runState) pauseRunner(name string) {
+	st.desk.Pause(name)
+	st.paused.Store(name, true)
+}
+
+// resumeRunner ends the pause of the named runner, whose hold the run has cleared, unless it
+// is logged out. The pause of an unknown runner ("") ends with every other one, so only while
+// no runner is logged out.
+func (st *runState) resumeRunner(name string) {
+	if st.auth[name] || st.auth[""] || (name == "" && len(st.auth) > 0) {
+		return
+	}
+	st.desk.Resume(name)
+	if name == "" {
+		st.paused.Clear()
+		return
+	}
+	st.paused.Delete(name)
 }
 
 // limited reports whether the task hit a usage limit in this run and was not released since.
@@ -960,7 +863,7 @@ func (st *runState) limitedRunners() []string {
 // nextRunner names the runner the task's next agent runs on, "" when unknown. It is only
 // looked up while some runner is held: otherwise every runner may start.
 func (s *Scheduler) nextRunner(bg context.Context, st *runState, id string) (string, error) {
-	if s.NextRunner == nil || (!st.holding() && !st.slots.anyPaused()) {
+	if s.NextRunner == nil || (!st.holding() && !st.anyPaused()) {
 		return "", nil
 	}
 	return s.NextRunner(bg, id)
@@ -1079,7 +982,7 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions, desk *agentcmd.Desk) 
 	}
 	// Store writes must land even after ctx is cancelled.
 	bg := onLoop(context.WithoutCancel(ctx), o.Commands)
-	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.Command{}, keeperNotes: map[int64]string{}, gateSlots: map[int64]func() error{}, stuck: map[string]bool{},
+	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, keeper: map[int64]store.Command{}, keeperNotes: map[int64]string{}, gateSlots: map[int64]func() error{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, reopened: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, ancestorHolds: map[string]string{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]store.Wait{}, doneBefore: map[string]bool{}, slots: slots,
@@ -1202,13 +1105,12 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions, desk *agentcmd.Desk) 
 			continue
 		}
 		var f finished
-		if loopErr == nil && ctx.Err() == nil && (st.inFlight() < s.maxInFlight() || s.Limits != nil || st.slotFreedNotWaiting() || st.agentsWaiting) {
-			// There is room: new work found by the next poll could start before a task ends, or
-			// once a task enters its gate and frees an agent slot. With live limits the run
-			// polls even when full: a raised limit makes room. So it does while a running task
-			// gave back its agent slot and was not yet seen waiting for a gate: once it is, it no
-			// longer counts in flight. And so it does while an agent command waits: one of a task
-			// in flight needs no room, and its budget or the load hold may end at any time.
+		if loopErr == nil && ctx.Err() == nil && (st.inFlight() < s.maxInFlight() || s.Limits != nil || st.gateRunning() || st.agentsWaiting) {
+			// There is room: new work found by the next poll could start before a task ends. With
+			// live limits the run polls even when full: a raised limit makes room. So it does
+			// while a running task is in its gate: once it waits for one, it no longer counts in
+			// flight. And so it does while an agent command waits: one of a task in flight needs no
+			// room, and its budget or the load hold may end at any time.
 			var ok bool
 			if f, ok = s.waitOrPoll(ctx, st.done, st.slots.wake, desk.Wake(), o.PollInterval); !ok {
 				if err := s.probeReach(ctx, bg, st); err != nil {
@@ -1219,8 +1121,8 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions, desk *agentcmd.Desk) 
 				continue
 			}
 		} else if loopErr == nil && ctx.Err() == nil {
-			// Full: wait for a task to end, or for one to give back its agent slot, which it
-			// does on its way to waiting for a gate; the loop then polls until it sees that.
+			// Full: wait for a task or an agent to end, for a job at the desk, or for the next
+			// look at the phases of the running tasks.
 			var ok bool
 			if f, ok = st.waitFull(); !ok {
 				continue
@@ -1379,6 +1281,7 @@ func (s *Scheduler) waitForLimit(ctx, bg context.Context, st *runState, name str
 		s.logf("%s: back to pending (%s)", id, ReasonLimitReset)
 	}
 	delete(st.limits, name)
+	st.resumeRunner(name)
 	return nil
 }
 
@@ -1518,7 +1421,6 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 	}
 	goalID := st.running[f.id].GoalID
 	delete(st.running, f.id)
-	delete(st.taskSlots, f.id)
 	if cancel, ok := st.cancels[f.id]; ok {
 		cancel()
 		delete(st.cancels, f.id)
@@ -1528,7 +1430,7 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 		s.logf("%s: mill error: %v", f.id, f.err)
 	}
 	if f.out.AuthExpired {
-		// The task's goroutine has already paused the slots; the run now only waits for the
+		// The runner is already paused at the desk; the run now only waits for the
 		// tasks still running.
 		if !st.auth[f.out.AuthRunner] {
 			st.auth[f.out.AuthRunner] = true
@@ -1644,9 +1546,11 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 	return err
 }
 
-// poll reads the store and starts ready tasks in order while there is room: fewer than
-// max_in_flight started and a free agent slot. waiting reports whether a ready task could not
-// start yet: no room, its owns overlap a running task, or it is busy elsewhere.
+// poll reads the store, starts the queued commands that may start and then ready tasks in order
+// while there is room in flight: fewer than max_in_flight started. A started task takes no
+// agent slot; its attempts are queued and start through startAgents. waiting reports whether a
+// ready task could not start yet: no room, its owns overlap a running task, or it is busy
+// elsewhere.
 func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, err error) {
 	if err := s.retryDeferredHeld(bg, st); err != nil {
 		return false, err
@@ -1671,18 +1575,36 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	}
 	slotFree := running < s.maxParallelGates()
 	gates := waits.GateStates(cmds)
+	// A task whose next attempt is queued has left its gate, whatever its stored phase says: the
+	// pipeline writes the next one when the attempt starts.
+	attempt := map[string]bool{}
+	for _, c := range cmds {
+		if c.Kind != store.CommandAgent {
+			continue
+		}
+		_, waits := st.desk.Job(c.ID)
+		if _, runs := st.agents[c.ID]; waits || runs {
+			attempt[c.TaskID] = true
+		}
+	}
 	if st.inGate == nil {
 		st.inGate = map[string]bool{}
 	}
-	st.gateWaiting = map[string]bool{}
+	st.gateWaiting, st.gatePhase = map[string]bool{}, map[string]bool{}
 	for _, t := range sch.Tasks {
 		if t.Phase != store.PhaseGateWait {
 			delete(st.inGate, t.ID)
 		} else if waits.GatePhase(t.Phase, gates[t.ID]) == store.PhaseGate || (slotFree && gates[t.ID] == store.CommandQueued) {
 			st.inGate[t.ID] = true
 		}
+		if attempt[t.ID] {
+			continue
+		}
 		if (t.Phase == store.PhaseGateWait && !st.inGate[t.ID]) || t.Phase == store.PhaseLoadWait {
 			st.gateWaiting[t.ID] = true
+		}
+		if t.Phase == store.PhaseGate || st.inGate[t.ID] {
+			st.gatePhase[t.ID] = true
 		}
 	}
 	s.applyLimits(st)
@@ -1695,8 +1617,8 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	if err := s.startAgents(ctx, bg, st); err != nil {
 		return false, err
 	}
-	// A ci-fix item waiting for an agent slot takes the next one that frees: no task takes a
-	// slot while it waits, also one released later in this poll.
+	// A ci-fix item waiting for an agent slot takes the next one that frees: no task starts
+	// while it waits, so the room in flight it needs is left too.
 	ciFirst, err := s.ciFixFirst(bg, st)
 	if err != nil {
 		return false, err
@@ -1721,9 +1643,6 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	// loadAsked and loadHeld are the answer of Scheduler.LoadHold, asked once per poll and only
 	// when a task could start.
 	loadAsked, loadHeld := false, false
-	// slotsFull is set once a ready task found no free agent slot. A slot released later in
-	// this poll is left to the next one, so no later task takes it before that task.
-	slotsFull := false
 	// The goals blocked tasks are held for: their tasks start first, so a hold ends sooner.
 	fixGoals := map[string]bool{}
 	for _, t := range sch.Tasks {
@@ -1837,7 +1756,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		if err != nil {
 			return waiting, err
 		}
-		if st.heldRunner(next) || st.slots.isPaused(next) {
+		if st.heldRunner(next) || st.pausedRunner(next) {
 			// Its next agent runs on a limited or logged-out runner.
 			if err := s.setWait(bg, st, t, store.Wait{}); err != nil {
 				return waiting, err
@@ -1865,25 +1784,16 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		if !loadAsked {
 			loadAsked, loadHeld = true, s.loadHeld(bg, &st.load)
 		}
-		if loadHeld || slotsFull || !st.slots.tryTake(next) {
-			// A gate waits for the machine load, or no agent slot is free: look again later.
-			waiting = true
-			if !loadHeld && !st.slots.isPaused(next) {
-				slotsFull = true
-				w = store.Wait{Kind: store.WaitSlot, Ref: store.WaitSlotAgents, Limit: st.slots.size()}
-			}
-			if err := s.setWait(bg, st, t, w); err != nil {
-				return waiting, err
-			}
-			continue
-		}
-		// It has a slot: nothing a wait names holds it any more.
+		// Nothing a wait names holds it any more.
 		if err := s.setWait(bg, st, t, store.Wait{}); err != nil {
-			st.slots.untake()
 			return waiting, err
 		}
+		if loadHeld {
+			// A gate waits for the machine load: look again later.
+			waiting = true
+			continue
+		}
 		if sib := st.stackedOn[t.ID]; sib != "" && st.o.Reprepare == nil && !follow {
-			st.slots.untake()
 			reason := fmt.Sprintf("stacked on %s but it could not be rebased onto %s: no rebase is available in this run; run `mill task rebase %s`", sib, sib, t.ID)
 			if err := s.Store.SetTaskStatus(bg, t.ID, store.TaskBlocked, store.PhasePrepare, reason); err != nil {
 				return waiting, err
@@ -1893,146 +1803,21 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			delete(st.stackedOn, t.ID)
 			continue
 		}
-		from, wasDeferred := st.deferred[t.ID]
-		wasBaseCheck := st.baseCheck[t.ID]
-		// heldNow reports whether the step just run put the task on hold for an ancestor. It
-		// restores the marks deleted before the step, so the step runs again after the hold.
-		heldNow := func() bool {
-			if st.ancestorHolds[t.ID] == "" {
-				return false
-			}
-			if wasDeferred {
-				st.deferred[t.ID] = from
-			}
-			if wasBaseCheck {
-				st.baseCheck[t.ID] = true
-			}
-			// This poll's view of the ancestor may be stale and have skipped it as done: report
-			// waiting so the goal is not ended on that view and the next poll starts the ancestor.
-			waiting = true
-			return true
-		}
 		// A followed task is moved by FollowTask itself: none of the pending moves applies.
-		if wasDeferred && !follow {
-			// Retried while a dependency was not finished: re-prepare it now that every
-			// dependency is verified again, once, right before it starts.
-			delete(st.deferred, t.ID)
-			if err := s.reprepare(bg, st, t.ID, from); err != nil {
-				st.slots.untake()
-				return waiting, err
-			}
-			if heldNow() {
-				st.slots.untake()
-				continue
-			}
-			now, err := s.Store.GetTask(bg, t.ID)
+		if !follow {
+			start, again, err := s.moveBeforeStart(bg, st, t.ID)
+			waiting = waiting || again
 			if err != nil {
-				st.slots.untake()
 				return waiting, err
 			}
-			if now.Status != store.TaskPending {
-				st.slots.untake()
-				delete(st.rebase, t.ID)
+			if !start {
 				continue
 			}
 		}
-		if st.rebase[t.ID] && !follow {
-			// Requeued for a reopened dependency: move it onto the dependency's new head first.
-			// The mark stays until the task starts, so a dependency reopened again is caught too.
-			if err := s.reprepare(bg, st, t.ID, ""); err != nil {
-				st.slots.untake()
-				return waiting, err
-			}
-			if heldNow() {
-				st.slots.untake()
-				continue
-			}
-			now, err := s.Store.GetTask(bg, t.ID)
-			if err != nil {
-				st.slots.untake()
-				return waiting, err
-			}
-			if now.Status != store.TaskPending {
-				st.slots.untake()
-				delete(st.rebase, t.ID)
-				continue
-			}
-		}
-		if st.baseCheck[t.ID] && !follow {
-			// Its last block was the gate failing on its starting point: start it only if the
-			// base is no longer failing, so no implementer attempt is spent on a red base.
-			delete(st.baseCheck, t.ID)
-			started, err := s.checkBase(bg, st, t.ID)
-			if err != nil {
-				st.slots.untake()
-				return waiting, err
-			}
-			if !started {
-				st.slots.untake()
-				if !heldNow() {
-					delete(st.rebase, t.ID)
-					delete(st.stackedOn, t.ID)
-				}
-				continue
-			}
-		}
-		// claim claims the task; ok is false when it is busy, which is logged once.
-		claim := func() (ok bool, err error) {
-			err = s.Store.ClaimTasks(bg, st.claimer, []string{t.ID})
-			var busy *store.BusyError
-			if !errors.As(err, &busy) {
-				return err == nil, err
-			}
+		if ok, err := s.claimStart(bg, st, t.ID); err != nil {
+			return waiting, err
+		} else if !ok {
 			waiting = true
-			if !st.busy[t.ID] {
-				st.busy[t.ID] = true
-				s.logf("%s: busy (%s); starting it when it is free", t.ID, busy.Doing)
-			}
-			return false, nil
-		}
-		flaky := false
-		if !st.upToDate[t.ID] && !follow {
-			if flaky, err = s.flakyRetry(bg, st, t.ID); err != nil {
-				st.slots.untake()
-				return waiting, err
-			}
-		}
-		if flaky {
-			// Its last block was a flaky gate, which may be fixed on the base by now. It is
-			// moved with its claim held: while it is busy (`mill task retry` may not have let
-			// go of it yet) it waits instead.
-			ok, err := claim()
-			if err != nil {
-				st.slots.untake()
-				return waiting, err
-			}
-			if !ok {
-				st.slots.untake()
-				continue
-			}
-			started, err := s.bringUpToDate(bg, st, t.ID)
-			if err != nil || !started {
-				st.slots.untake()
-				if rerr := s.Store.ReleaseClaims(bg, st.claimer, []string{t.ID}); rerr != nil || err != nil {
-					return waiting, errors.Join(err, rerr)
-				}
-				if !heldNow() {
-					delete(st.rebase, t.ID)
-					delete(st.stackedOn, t.ID)
-				}
-				continue
-			}
-			st.upToDate[t.ID] = true
-		}
-		slot := &taskSlot{slots: st.slots, held: true}
-		if s.LoadHold != nil {
-			slot.hold = func(ctx context.Context) error { return s.waitLoadHold(ctx, &st.load, st.o.PollInterval) }
-		}
-		if ok, err := claim(); err != nil || !ok {
-			st.slots.untake()
-			if err != nil {
-				return waiting, err
-			}
 			continue
 		}
 		delete(st.busy, t.ID)
@@ -2040,7 +1825,6 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		// if every dependency is still finished now.
 		ready, err = s.depsDone(bg, sch.Deps[t.ID])
 		if err != nil || !ready {
-			st.slots.untake()
 			if rerr := s.Store.ReleaseClaims(bg, st.claimer, []string{t.ID}); rerr != nil || err != nil {
 				return waiting, errors.Join(err, rerr)
 			}
@@ -2052,7 +1836,6 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		}
 		heads, err := s.depHeadsOf(bg, sch.Deps[t.ID])
 		if err != nil {
-			st.slots.untake()
 			return waiting, errors.Join(err, s.Store.ReleaseClaims(bg, st.claimer, []string{t.ID}))
 		}
 		if t.GoalID != "" {
@@ -2061,7 +1844,6 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			if !st.marked[t.GoalID] {
 				if goalStatus[t.GoalID] != store.GoalRunning {
 					if err := s.Store.SetGoalStatus(bg, t.GoalID, store.GoalRunning, ""); err != nil {
-						st.slots.untake()
 						return waiting, errors.Join(err, s.Store.ReleaseClaims(bg, st.claimer, []string{t.ID}))
 					}
 				}
@@ -2071,7 +1853,6 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			st.singles = append(st.singles, t.ID)
 		}
 		st.running[t.ID] = t
-		st.taskSlots[t.ID] = slot
 		delete(st.upToDate, t.ID)
 		st.depHeads[t.ID] = heads
 		delete(st.rebase, t.ID)
@@ -2088,17 +1869,16 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		}
 		release := s.holdAwake(st.o.Options, t.ID)
 		go func(id string) {
-			rctx := pipeline.WithAgentSlot(tctx, slot)
+			rctx := agentcmd.WithDesk(tctx, st.desk)
 			if st.o.BringUpToDate != nil {
 				rctx = pipeline.WithFixMove(rctx)
 			}
 			out, err := run(rctx, id)
 			if out.AuthExpired {
-				// Before the slot is released, so no waiting task takes it for an agent.
-				st.slots.pause(out.AuthRunner)
+				// The attempt that found it has paused the runner already; this one covers a
+				// task that learned of it otherwise.
+				st.pauseRunner(out.AuthRunner)
 			}
-			slot.ending.Store(true)
-			slot.Release()
 			// Before the run hears the task ended, so it never returns with the assertion held.
 			release()
 			f := finished{id: id, out: out, err: err}
@@ -2109,6 +1889,148 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		}(t.ID)
 	}
 	return waiting, nil
+}
+
+// claimStart claims task id for its start; ok is false when it is busy, which is logged once.
+func (s *Scheduler) claimStart(bg context.Context, st *runState, id string) (ok bool, err error) {
+	err = s.Store.ClaimTasks(bg, st.claimer, []string{id})
+	var busy *store.BusyError
+	if !errors.As(err, &busy) {
+		return err == nil, err
+	}
+	if !st.busy[id] {
+		st.busy[id] = true
+		s.logf("%s: busy (%s); starting it when it is free", id, busy.Doing)
+	}
+	return false, nil
+}
+
+// moveBeforeStart makes the moves and checks pending task id needs right before it starts
+// (reprepare, checkBase, bringUpToDate) and reports whether it may start; again asks for
+// another poll. The run loop makes them itself, with agents of their own, so they hold one agent
+// slot together. It is taken without waiting: when none is free nothing is done and the next
+// poll tries again.
+func (s *Scheduler) moveBeforeStart(bg context.Context, st *runState, id string) (start, again bool, err error) {
+	slot := false
+	takeSlot := func() bool {
+		slot = slot || st.slots.tryTake()
+		return slot
+	}
+	defer func() {
+		if slot {
+			st.slots.untake()
+		}
+	}()
+	from, wasDeferred := st.deferred[id]
+	wasBaseCheck := st.baseCheck[id]
+	// heldNow reports whether the step just run put the task on hold for an ancestor. It
+	// restores the marks deleted before the step, so the step runs again after the hold. The
+	// poll's view of the ancestor may be stale and have skipped it as done: it asks for another
+	// poll, so the goal is not ended on that view and the next poll starts the ancestor.
+	heldNow := func() bool {
+		if st.ancestorHolds[id] == "" {
+			return false
+		}
+		if wasDeferred {
+			st.deferred[id] = from
+		}
+		if wasBaseCheck {
+			st.baseCheck[id] = true
+		}
+		return true
+	}
+	// move re-prepares the task and reports whether it is still to start.
+	move := func(from string) (ok, again bool, err error) {
+		if err := s.reprepare(bg, st, id, from); err != nil {
+			return false, false, err
+		}
+		if heldNow() {
+			return false, true, nil
+		}
+		now, err := s.Store.GetTask(bg, id)
+		if err != nil {
+			return false, false, err
+		}
+		if now.Status != store.TaskPending {
+			delete(st.rebase, id)
+			return false, false, nil
+		}
+		return true, false, nil
+	}
+	if wasDeferred {
+		// Retried while a dependency was not finished: re-prepare it now that every
+		// dependency is verified again, once, right before it starts.
+		if !takeSlot() {
+			return false, true, nil
+		}
+		delete(st.deferred, id)
+		if ok, again, err := move(from); err != nil || !ok {
+			return false, again, err
+		}
+	}
+	if st.rebase[id] {
+		// Requeued for a reopened dependency: move it onto the dependency's new head first.
+		// The mark stays until the task starts, so a dependency reopened again is caught too.
+		if !takeSlot() {
+			return false, true, nil
+		}
+		if ok, again, err := move(""); err != nil || !ok {
+			return false, again, err
+		}
+	}
+	if st.baseCheck[id] {
+		// Its last block was the gate failing on its starting point: start it only if the
+		// base is no longer failing, so no implementer attempt is spent on a red base.
+		if !takeSlot() {
+			return false, true, nil
+		}
+		delete(st.baseCheck, id)
+		ok, err := s.checkBase(bg, st, id)
+		if err != nil {
+			return false, false, err
+		}
+		if !ok {
+			if heldNow() {
+				return false, true, nil
+			}
+			delete(st.rebase, id)
+			delete(st.stackedOn, id)
+			return false, false, nil
+		}
+	}
+	if st.upToDate[id] {
+		return true, false, nil
+	}
+	flaky, err := s.flakyRetry(bg, st, id)
+	if err != nil {
+		return false, false, err
+	}
+	if !flaky {
+		return true, false, nil
+	}
+	// Its last block was a flaky gate, which may be fixed on the base by now. It is moved with
+	// its claim held: while it is busy (`mill task retry` may not have let go of it yet) it
+	// waits instead.
+	if !takeSlot() {
+		return false, true, nil
+	}
+	if ok, err := s.claimStart(bg, st, id); err != nil || !ok {
+		return false, err == nil, err
+	}
+	ok, err := s.bringUpToDate(bg, st, id)
+	if err != nil || !ok {
+		if rerr := s.Store.ReleaseClaims(bg, st.claimer, []string{id}); rerr != nil || err != nil {
+			return false, false, errors.Join(err, rerr)
+		}
+		if heldNow() {
+			return false, true, nil
+		}
+		delete(st.rebase, id)
+		delete(st.stackedOn, id)
+		return false, false, nil
+	}
+	st.upToDate[id] = true
+	return true, false, nil
 }
 
 // critPathOrder returns sch.Tasks in the order they are considered for starting: the longest
@@ -2330,7 +2252,7 @@ func (s *Scheduler) takeRoom(bg context.Context, st *runState, w store.Command) 
 	}
 	switch commandClass(w.Kind) {
 	case classAgent:
-		if st.heldRunner("") || !st.slots.tryTake("") {
+		if st.heldRunner("") || st.pausedRunner("") || !st.slots.tryTake() {
 			return commandRoom{}, false, nil
 		}
 		return commandRoom{agent: true}, true, nil
@@ -2357,7 +2279,7 @@ func (s *Scheduler) roomByClass(bg context.Context, st *runState, r *commandRoom
 	var kinds []string
 	room := st.inFlight() < s.maxInFlight()
 	if room {
-		if !st.heldRunner("") && st.slots.tryTake("") {
+		if !st.heldRunner("") && !st.pausedRunner("") && st.slots.tryTake() {
 			r.agent = true
 			kinds = append(kinds, store.CommandCIFix)
 		}
@@ -2443,6 +2365,17 @@ func (s *Scheduler) commandWaitNote(st *runState, w store.Command) string {
 	return fmt.Sprintf("waiting for a gate slot: all %d are held", s.maxParallelGates())
 }
 
+// ciFixTakesSlot reports whether a claimed ci-fix command waits for nothing but an agent slot,
+// so that it takes the next free one before any queued attempt does.
+func (st *runState) ciFixTakesSlot(max int) bool {
+	if st.unreach != nil || st.host != nil || st.heldRunner("") || st.pausedRunner("") {
+		return false
+	}
+	return slices.ContainsFunc(st.keeperWait, func(w store.Command) bool {
+		return commandClass(w.Kind) == classAgent && st.fits(w, max)
+	})
+}
+
 // ciFixFirst returns the task of the ci-fix keeper item that takes the next free agent slot
 // before any task starts: the oldest one claimed and waiting for a slot (st.keeperWait) or,
 // while max_in_flight keeps startCommands from claiming, the oldest one queued in the store.
@@ -2450,7 +2383,7 @@ func (s *Scheduler) commandWaitNote(st *runState, w store.Command) string {
 // work starts in this poll, or its runner is limited, logged out or paused. Items that need
 // no agent slot are left out.
 func (s *Scheduler) ciFixFirst(bg context.Context, st *runState) (string, error) {
-	if st.o.Commands == nil || st.unreach != nil || st.host != nil || st.heldRunner("") || st.slots.isPaused("") {
+	if st.o.Commands == nil || st.unreach != nil || st.host != nil || st.heldRunner("") || st.pausedRunner("") {
 		return "", nil
 	}
 	for _, w := range st.keeperWait {
@@ -2475,11 +2408,11 @@ func (s *Scheduler) ciFixFirst(bg context.Context, st *runState) (string, error)
 }
 
 // keeperWaitNote says what keeps a claimed ci-fix item from an agent slot: the held runners
-// when a runner is logged out or limited, otherwise the tasks and keeper items holding the
-// slots (and how many are held outside this run).
+// when a runner is logged out or limited, otherwise the tasks whose agents run and the keeper
+// items holding the slots (and how many are held outside this run).
 func (st *runState) keeperWaitNote() string {
 	const head = "waiting for an agent slot: "
-	if st.heldRunner("") || st.slots.anyPaused() {
+	if st.heldRunner("") || st.pausedRunner("") {
 		var why []string
 		if names := st.authRunners(); len(names) > 0 {
 			why = append(why, runnerNames(names)+" logged out")
@@ -2492,13 +2425,6 @@ func (st *runState) keeperWaitNote() string {
 		}
 		return head + strings.Join(why, "; ")
 	}
-	var tasks []string
-	for id := range st.running {
-		if sl := st.taskSlots[id]; sl != nil && !sl.free.Load() {
-			tasks = append(tasks, id)
-		}
-	}
-	slices.Sort(tasks)
 	var items []store.Command
 	for _, w := range st.keeper {
 		if w.Kind == store.CommandCIFix {
@@ -2506,10 +2432,11 @@ func (st *runState) keeperWaitNote() string {
 		}
 	}
 	slices.SortFunc(items, func(a, b store.Command) int { return cmp.Compare(a.ID, b.ID) })
-	holders := tasks
-	for _, id := range slices.Sorted(maps.Keys(st.agents)) {
-		holders = append(holders, st.agents[id].TaskID)
+	var holders []string
+	for _, c := range st.agents {
+		holders = append(holders, c.TaskID)
 	}
+	slices.Sort(holders)
 	for _, w := range items {
 		holders = append(holders, "keeper "+w.Kind+" on "+w.TaskID)
 	}
@@ -2574,6 +2501,9 @@ func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st 
 	s.logf("%s: keeper %s started (%s)", w.TaskID, w.Kind, w.Reason)
 	release := s.holdAwake(st.o.Options, w.TaskID+": keeper "+w.Kind)
 	agent := r.agent
+	// Its agents run under the slot it holds, or one it takes itself: they are not queued for
+	// the loop, which would take another.
+	ctx = agentcmd.WithDesk(ctx, nil)
 	go func() {
 		outcome, ref, err := runCommandResult(ctx, kw, w)
 		release()

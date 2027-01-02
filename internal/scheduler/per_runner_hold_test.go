@@ -80,13 +80,14 @@ func (c *prhClock) Sleep(ctx context.Context, d time.Duration) error {
 	return nil
 }
 
-// prhSetup builds a goal of independent tasks a and b run by a pipeline whose implementer runs
+// prhSetup builds a goal of tasks a and b, which share their owns so that b starts only once a
+// ended, run by a pipeline whose implementer runs
 // on a fake named "claude" and whose verifier runs on a fake named "codex", and a scheduler
 // that runs one task at a time with the pipeline's NextRunner. scripts gives each runner's
 // steps per task id.
 func prhSetup(t *testing.T, scripts func(a, b string) (impl, ver map[string][]runner.Step)) (s *store.Store, goal, a, b string, sch *Scheduler, clock *prhClock, log *prhLog, out *syncBuf) {
 	t.Helper()
-	s, goal = newGoal(t, task{id: "a"}, task{id: "b"})
+	s, goal = newGoal(t, task{id: "a", owns: []string{"*.go"}}, task{id: "b", owns: []string{"*.go"}})
 	a, b = store.TaskID(goal, "a"), store.TaskID(goal, "b")
 	impl, ver := scripts(a, b)
 	out = &syncBuf{}

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/agentcmd"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
@@ -163,8 +164,9 @@ func TestSchedulerCommandTaskBecomingReadyStartsWithoutWaitingForIt(t *testing.T
 }
 
 // kwHeldStart runs a goal of one task a next to keeper work of kind with the given limits and
-// proves a does not start while the keeper work runs and starts once it ended.
-func kwHeldStart(t *testing.T, kind string, maxParallel, maxInFlight int) {
+// proves that a's agent does not start while the keeper work runs and starts once it ended; a
+// has status want while it waits.
+func kwHeldStart(t *testing.T, kind string, maxParallel, maxInFlight int, want string) {
 	t.Helper()
 	s, g, _, id := kwGoal(t, kind, task{id: "a"})
 	a := store.TaskID(g, "a")
@@ -177,11 +179,11 @@ func kwHeldStart(t *testing.T, kind string, maxParallel, maxInFlight int) {
 	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Goal: g, Commands: kw})
 
 	kw.swsWaitStart(t, ended)
-	// Run polls several times while the keeper work holds the only room: a does not start.
+	// Run polls several times while the keeper work holds the only room: a's agent does not start.
 	p.ssAwaitWaits(t, 3, ended)
 	f.noStart(t)
-	if st := status(t, s, a); st.Status != store.TaskPending {
-		t.Fatalf("a = %s while keeper work holds the room, want pending", st.Status)
+	if st := status(t, s, a); st.Status != want {
+		t.Fatalf("a = %s while keeper work holds the room, want %s", st.Status, want)
 	}
 	kw.release <- nil
 	if got := f.waitStartUntil(t, ended); got != a {
@@ -195,12 +197,12 @@ func kwHeldStart(t *testing.T, kind string, maxParallel, maxInFlight int) {
 
 func TestSchedulerCommandCountsAgainstMaxInFlight(t *testing.T) {
 	t.Parallel()
-	kwHeldStart(t, store.CommandRetryHeld, 1, 1)
+	kwHeldStart(t, store.CommandRetryHeld, 1, 1, store.TaskPending)
 }
 
 func TestSchedulerCommandCIFixHoldsAnAgentSlot(t *testing.T) {
 	t.Parallel()
-	kwHeldStart(t, store.CommandCIFix, 1, 2)
+	kwHeldStart(t, store.CommandCIFix, 1, 2, store.TaskRunning)
 }
 
 func TestSchedulerCommandInterruptedRunLeavesItemRunning(t *testing.T) {
@@ -219,8 +221,8 @@ func TestSchedulerCommandInterruptedRunLeavesItemRunning(t *testing.T) {
 	}
 }
 
-// kwSlotTaken runs a goal of a task a that holds the only agent slot until done is closed and
-// then returns out, queues a ci-fix item once a started and returns when a poll claimed the
+// kwSlotTaken runs a goal of a task a whose agent holds the only agent slot until done is closed
+// (and then finds the login of out.AuthRunner expired, when set) and that then returns out, queues a ci-fix item once a started and returns when a poll claimed the
 // item and found no slot for it. ended is the End of the goroutine running Run.
 func kwSlotTaken(t *testing.T, out pipeline.Outcome) (s *store.Store, kw *fakeCommand, id int64, done chan struct{}, ch chan runAllResult, ended testenv.End) {
 	t.Helper()
@@ -235,8 +237,14 @@ func kwSlotTaken(t *testing.T, out pipeline.Outcome) (s *store.Store, kw *fakeCo
 	started := make(chan string, 1)
 	done = make(chan struct{})
 	run := func(ctx context.Context, id string) (pipeline.Outcome, error) {
-		started <- id
-		<-done
+		if err := agentcmd.Run(ctx, agentcmd.Deps{Store: s}, agentcmd.Input{Task: id, Attempt: 1, Role: "implementer"}, 0, "test",
+			agentcmd.Job{Runner: "fake", Run: func(context.Context) (agentcmd.End, error) {
+				started <- id
+				<-done
+				return agentcmd.End{State: store.CommandDone, PauseRunner: out.AuthRunner}, nil
+			}}); err != nil {
+			return pipeline.Outcome{}, err
+		}
 		if out.Status != "" {
 			for _, st := range []string{store.TaskRunning, out.Status} {
 				if err := s.SetTaskStatus(context.WithoutCancel(ctx), id, st, "", ""); err != nil {
