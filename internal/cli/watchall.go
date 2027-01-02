@@ -188,13 +188,13 @@ func addKeeperResult(all *keeper.Result, r keeper.Result) {
 }
 
 // drainCommand runs the queued keeper work of kw on one goroutine until ctx ends or stop is
-// called, one item at a time and only while may (when set) allows it: a ci-fix item, which runs an agent, only with one of slots taken
-// for it. With nothing to claim, or no free slot, it polls again every env.SchedulerPoll
-// (scheduler.DefaultPollInterval when unset). An item ends done when its run returned nil and
-// failed with the error otherwise; one whose run was interrupted stays running, so a later
-// watch or run takes it up again. A failure to read or write the queue is printed and retried.
-// stop waits for the goroutine to end.
-func drainCommand(ctx context.Context, env Env, s *store.Store, kw *runCommand, slots *scheduler.AgentSlots, may func() bool) (stop func()) {
+// called, one item at a time and only while may (when set) allows it. An item takes no agent
+// slot: its attempts do, which drainAgents starts when ctx has the run's desk. With nothing to
+// claim it polls again every env.SchedulerPoll (scheduler.DefaultPollInterval when unset). An
+// item ends done when its run returned nil and failed with the error otherwise; one whose run
+// was interrupted stays running, so a later watch or run takes it up again. A failure to read
+// or write the queue is printed and retried. stop waits for the goroutine to end.
+func drainCommand(ctx context.Context, env Env, s *store.Store, kw *runCommand, may func() bool) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	if kw.gates == nil {
@@ -223,7 +223,7 @@ func drainCommand(ctx context.Context, env Env, s *store.Store, kw *runCommand, 
 				}
 				continue
 			}
-			ran, err := drainOne(ctx, env, s, kw, slots)
+			ran, err := drainOne(ctx, env, s, kw)
 			if err != nil && ctx.Err() == nil {
 				fmt.Fprintf(env.Stderr, "mill keep: %v; the keeper work worker tries again\n", err)
 			}
@@ -239,33 +239,18 @@ func drainCommand(ctx context.Context, env Env, s *store.Store, kw *runCommand, 
 }
 
 // drainOne claims and runs one item of kw's queue; ran is false when it claimed none.
-func drainOne(ctx context.Context, env Env, s *store.Store, kw *runCommand, slots *scheduler.AgentSlots) (ran bool, err error) {
+func drainOne(ctx context.Context, env Env, s *store.Store, kw *runCommand) (ran bool, err error) {
 	if kw.gates != nil {
 		if ran, err := drainGate(ctx, env, s, kw); ran || err != nil {
 			return ran, err
 		}
 	}
-	// Taken before the claim, whose kind is not known yet; a gate item gives it back.
-	release, ok := slots.TryTake()
-	if !ok {
-		return false, nil
-	}
-	held := true
-	defer func() {
-		if held {
-			release()
-		}
-	}()
 	w, ok, err := kw.Claim(ctx)
 	if err != nil || !ok {
 		if err != nil {
 			err = fmt.Errorf("claim keeper work: %w", err)
 		}
 		return false, err
-	}
-	if w.Kind != store.CommandCIFix {
-		release()
-		held = false
 	}
 	fmt.Fprintf(env.Stdout, "%s: keeper %s started (%s)\n", w.TaskID, w.Kind, w.Reason)
 	done, runErr := scheduler.RunCommand(ctx, kw, w)

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/agentcmd"
 	"github.com/msidorkevich/mill/internal/approvalq"
 	"github.com/msidorkevich/mill/internal/awake"
 	"github.com/msidorkevich/mill/internal/blockclear"
@@ -259,9 +260,15 @@ func runRun(ctx context.Context, env Env, args []string) (code int) {
 	// (step): a dependent queued behind a parent that landed publishes, and published tasks are
 	// restacked and re-published.
 	step := &runKeeperStep{env: env, s: s, cfg: cfg, paths: paths, host: *hostFlag, claimer: store.NewClaimer("run-sync"), awake: holder}
-	if err := step.start(scheduler.NewAgentSlots(cfg.MaxParallel)); err != nil {
+	// Every agent of the run starts through one desk: its scheduler starts the queued attempts
+	// while it runs, and a worker of the run's own (drainAgents) otherwise. Both end after the
+	// keeper passes, which wait for attempts.
+	desk := agentcmd.NewDesk()
+	defer desk.Close(errors.New("the run has ended"))
+	if err := step.start(scheduler.NewAgentSlots(cfg.MaxParallel), desk); err != nil {
 		return fail(err)
 	}
+	defer drainAgents(ctx, env, s, desk, step.slots, step.mayDrain, step.resumeDrained)()
 	rs.keep = step
 	// The keeper passes record their step on the run's record (of its goal, or of every goal).
 	step.setWatch(id, rec)
@@ -694,7 +701,14 @@ type runKeeperStep struct {
 	// Progress, which the tasks of the scheduler's pipeline read without a lock.
 	p     *pipeline.Pipeline
 	slots *scheduler.AgentSlots // the run's, shared with its scheduler
-	said  map[string]bool       // what the last step's pass reported (newKeepLines); a step repeats none of it
+	// desk is the run's, shared with its scheduler: the agents of the passes are started there.
+	desk *agentcmd.Desk
+	// scheduling is set while a scheduler of the run runs: it starts the queued commands then,
+	// and the pauses at the desk are its own. schedMu guards it and keeps it as it is while
+	// resumeDrained ends a pause.
+	schedMu    sync.Mutex
+	scheduling bool
+	said       map[string]bool // what the last step's pass reported (newKeepLines); a step repeats none of it
 	// hostFails carries a pass's host failure (host.ErrHost) to the run's scheduler, which
 	// holds the run while the host does not work; no pass runs while it is held.
 	hostFails scheduler.KeeperHost
@@ -757,8 +771,38 @@ func (r *runKeeperStep) stepOf(ctx context.Context, goal string) func(step, wait
 	}
 }
 
-// start lets the step run with the run's agent slots, on a pipeline of its own.
-func (r *runKeeperStep) start(slots *scheduler.AgentSlots) error {
+// mayDrain reports whether the run's own workers (drainAgents, drainGates, drainCommand) run the
+// queued commands, as no scheduler does.
+func (r *runKeeperStep) mayDrain() bool {
+	r.schedMu.Lock()
+	defer r.schedMu.Unlock()
+	return !r.scheduling
+}
+
+// setScheduling records that a scheduler of the run starts (on) or has ended. Its end ends
+// every pause at the desk, also one that an attempt of drainAgents made after the scheduler
+// last looked at it.
+func (r *runKeeperStep) setScheduling(on bool) {
+	r.schedMu.Lock()
+	defer r.schedMu.Unlock()
+	r.scheduling = on
+	if !on {
+		r.desk.Resume("")
+	}
+}
+
+// resumeDrained ends the pause of runner as an attempt of drainAgents ends, unless a scheduler
+// runs: the pause may be of a login the scheduler found expired, and it ends its run for it.
+func (r *runKeeperStep) resumeDrained(runner string) {
+	r.schedMu.Lock()
+	defer r.schedMu.Unlock()
+	if !r.scheduling {
+		r.desk.Resume(runner)
+	}
+}
+
+// start lets the step run with the run's agent slots and desk, on a pipeline of its own.
+func (r *runKeeperStep) start(slots *scheduler.AgentSlots, desk *agentcmd.Desk) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.p == nil {
@@ -773,7 +817,7 @@ func (r *runKeeperStep) start(slots *scheduler.AgentSlots) error {
 		}
 		r.p = p
 	}
-	r.slots = slots
+	r.slots, r.desk = slots, desk
 	r.active.Store(true)
 	return nil
 }
@@ -907,10 +951,11 @@ func (r *runKeeperStep) checkPass(ctx context.Context) {
 }
 
 // withRunGates is ctx for work the run does beside its scheduler's loop: the gates under it are
-// queued gate commands, which the run's scheduler or its gate worker (drainGates) runs. The
-// gate end never closes: ctx ends the waits for them.
-func withRunGates(ctx context.Context) context.Context {
-	return pipeline.WithGateEnd(ctx, make(chan struct{}))
+// queued gate commands, which the run's scheduler or its gate worker (drainGates) runs, and its
+// agents are queued at the run's desk, which the scheduler or drainAgents starts. The gate end
+// never closes: ctx ends the waits for them.
+func (r *runKeeperStep) withRunGates(ctx context.Context) context.Context {
+	return agentcmd.WithDesk(pipeline.WithGateEnd(ctx, make(chan struct{})), r.desk)
 }
 
 // retryHolds retries the blocked tasks of the repository whose clear condition holds
@@ -920,7 +965,7 @@ func withRunGates(ctx context.Context) context.Context {
 func (r *runKeeperStep) retryHolds(ctx context.Context) error {
 	r.holds.Lock()
 	defer r.holds.Unlock()
-	return clearBlocks(withRunGates(ctx), r.env, r.s, r.cfg, r.paths, r.name(), r.env.Stdout)
+	return clearBlocks(r.withRunGates(ctx), r.env, r.s, r.cfg, r.paths, r.name(), r.env.Stdout)
 }
 
 // passSince makes sure a pass ended since the step had done seen passes: it waits for the merge
@@ -949,8 +994,8 @@ func (r *runKeeperStep) passSince(ctx context.Context, seen int64, goals []strin
 // prints one line and leaves the next pass to try again. The caller holds r.mu.
 func (r *runKeeperStep) pass(ctx context.Context, also []string) {
 	// The pass queues its work (QueueWork), and its own gates, such as the publish gate of an
-	// approved task, are queued too.
-	ctx = withRunGates(ctx)
+	// approved task, are queued too, as are its agents.
+	ctx = r.withRunGates(ctx)
 	cfg := r.env.liveConfig()
 	r.p.MaxParallelGates = cfg.MaxParallelGates
 	r.last = map[string]watchGoalPass{}
@@ -991,7 +1036,8 @@ func (r *runKeeperStep) pass(ctx context.Context, also []string) {
 			Host: r.p.Host, Pipeline: r.p, Out: out, Stderr: r.env.Stderr, MaxParallelGates: cfg.MaxParallelGates,
 			Sleep: r.env.FetchSleep, QueueWork: true}, hold: r.hold}
 		passes, did, err := keepPass(gitx.WithCache(ctx, gitx.NewCache()), env, keepPassOpts{Goals: ids, Who: r.name(),
-			TryAgent: func(string) (func(), bool) { return r.slots.TryTake() }, Claimer: r.claimer, Session: k,
+			// Only asks: the attempt itself takes the slot, which the pass must not hold then.
+			TryAgent: func(string) (func(), bool) { return func() {}, r.slots.Free() }, Claimer: r.claimer, Session: k,
 			StepOf: func(g string) func(step, waitsOn string) { return r.stepOf(ctx, g) }})
 		r.did = did
 		for _, g := range ids {
@@ -1694,6 +1740,10 @@ const watchRunEnded = "run ended"
 // running those that arrived after the scheduler's last poll before it returns.
 func (r runScheduler) run(ctx context.Context, goal string) (res scheduler.RunResult, err error) {
 	defer func() { r.ran.add(res) }()
+	if r.keep != nil {
+		r.keep.setScheduling(true)
+		defer r.keep.setScheduling(false)
+	}
 	if !r.scope.limited() {
 		res, err = r.runOnce(ctx, goal, nil)
 		if r.scope == nil || len(r.scope.extra) == 0 || goal != "" || err != nil || ctx.Err() != nil {
@@ -1774,21 +1824,14 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		NextRunner: p.NextRunner,
 		// A verified task whose dependency got a new head follows it without an implementer turn.
 		FollowTask: runFollowTask(p, s, cfg, paths, r.live, "run"),
-		// A gate waiting for the machine load, in this or another mill process (publish,
-		// keep), holds the start of every agent until the load drops.
-		LoadHold: s.GateWaitingForLoad}
+		// A gate waiting for the machine load, and the battery below battery_min_level, hold the
+		// start of every agent: no new task, no next agent phase.
+		LoadHold: agentLoadHold(env, s)}
 	if bat := r.env.battery; bat != nil {
-		// Below battery_min_level no agent starts either: no new task, no next agent phase.
 		// Each change of the battery limits is printed in the scheduler's log.
 		bat.setLog(sch.Logf)
 		// A task held back by max_in_flight says so when the battery set that bound.
 		sch.BatteryAgents = bat.agents
-		sch.LoadHold = func(ctx context.Context) (bool, error) {
-			if bat.held() {
-				return true, nil
-			}
-			return s.GateWaitingForLoad(ctx)
-		}
 	}
 	var takeGoals func(context.Context) ([]string, error)
 	if r.scope.limited() {
@@ -1802,9 +1845,9 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		}
 	}
 	if r.keep != nil {
-		// The keeper step shares the agent slots, not the pipeline: its resolver counts against
-		// max_parallel together with the scheduler's agents.
-		sch.Slots = r.keep.slots
+		// The keeper step shares the agent slots and the desk, not the pipeline: the scheduler
+		// starts its agents too, which count against max_parallel together with its own.
+		sch.Slots, sch.Desk = r.keep.slots, r.keep.desk
 	}
 	if r.afterTask != nil {
 		sch.RunTask = func(ctx context.Context, id string) (pipeline.Outcome, error) {
@@ -2377,20 +2420,17 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	}
 	// The keeper work the passes queue (CI fixers, gates) while no scheduler runs is run by
 	// workers of the run's own; while the scheduler runs tasks, it claims that work itself.
-	var scheduling atomic.Bool
-	mayDrain := func() bool { return !scheduling.Load() }
 	kw := stepCommand(env, s, rs.paths, step, env.Stdout)
 	kw.gates = drainGateDeps(env, s, kw)
-	stopGates, gateEnd := drainGates(ctx, env, s, kw, mayDrain)
+	stopGates, gateEnd := drainGates(ctx, env, s, kw, step.mayDrain)
 	defer stopGates()
-	// The CI fixers drainCommand runs wait on the gate worker above for their gates.
-	stop := drainCommand(pipeline.WithGateEnd(ctx, gateEnd), env, s, kw, step.slots, mayDrain)
+	// The CI fixers drainCommand runs wait on the gate worker above for their gates, and on the
+	// run's agent worker (drainAgents) for their attempts.
+	stop := drainCommand(agentcmd.WithDesk(pipeline.WithGateEnd(ctx, gateEnd), step.desk), env, s, kw, step.mayDrain)
 	defer stop()
 	// runAdded runs the tasks found while watching; stop is true when the watch ends with c.
 	runAdded := func() (c int, stop bool) {
-		scheduling.Store(true)
 		c, goOn := runAddedTasks(ctx, rs, goal)
-		scheduling.Store(false)
 		if c != ExitOK {
 			code = c
 		}

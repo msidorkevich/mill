@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/agentcmd"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/project"
@@ -37,7 +38,7 @@ func TestRunKeeperPassPublishesAnApprovedTaskThroughAGateCommand(t *testing.T) {
 	out := &syncBuffer{}
 	env := Env{Stdout: out, Stderr: out, Dir: root, liveConfig: func() config.Config { return cfg }}
 	step := &runKeeperStep{env: env, s: s, cfg: cfg, paths: paths, claimer: store.NewClaimer("run-sync")}
-	if err := step.start(scheduler.NewAgentSlots(cfg.MaxParallel)); err != nil {
+	if err := step.start(scheduler.NewAgentSlots(cfg.MaxParallel), agentcmd.NewDesk()); err != nil {
 		t.Fatal(err)
 	}
 	chRunGateQueue(t, ctx, s, cfg, paths)

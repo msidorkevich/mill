@@ -237,7 +237,7 @@ func TestRunMergeCheckSendsFailedCIBackOnceAnAgentSlotIsFree(t *testing.T) {
   "g1/p": ` + taskSteps(`{"p.txt": "x\n"}`) + `,
   "g2/q": {"implementer": [{"shell": ` + rmrShell(t, log, g.dir, "q-agent") + `, ` + done + `, "files": {"q.txt": "x\n"}}], "verifier": [` + verdict + `]}
 }}`
-	// One agent slot, held by q's agent from the start of the run.
+	// One agent slot and one place in flight, held by q from the start of the run.
 	root := schedRepoCfg(t, script, "ci_fix = true\nmax_parallel = 1\nmax_parallel_gates = 2\nmax_in_flight = 1\n")
 	approvePlan(t, root, "g1", schedPlan(t, g, "Published", schedTask{id: "p", file: "p.txt"}))
 	if r := groupBRun(t, root, "run", "g1"); r.code != ExitOK {
@@ -264,8 +264,8 @@ cat "$f"
 		return started == 1
 	})
 
-	// p's CI fails while q's agent holds the only slot: the merge check queues p's CI fix, which
-	// waits for the slot and leaves p published (red CI), not sent back.
+	// p's CI fails while q holds the only place in flight: the merge check queues p's CI fix, which
+	// waits for that place and leaves p published (red CI), not sent back.
 	published := ciPollPublishedSHA(t, s, "g1/p")
 	failure := `{"schema": "mill/status@1", "state": "failure", "url": "", "checks": [{"name": "unit", "state": "failure", "summary": "p.txt is wrong"}]}`
 	if err := os.WriteFile(filepath.Join(hook.dir, "g1_p.json"), []byte(failure), 0o644); err != nil {
@@ -281,7 +281,7 @@ cat "$f"
 		t.Errorf("g1/p = %s while q's agent held the only slot, want %s", st, store.TaskCIRed)
 	}
 
-	// q ends and frees the slot: the queued fix sends p back, without an agent run of its own.
+	// q ends and frees its place: the queued fix sends p back, without an agent run of its own.
 	g.release(t, "q-agent", "g2-q")
 	waitSched(t, r, "g1/p to be sent back", func() bool {
 		return strings.Contains(r.stdout.String(), "g1/p: CI failed at "+published[:8]+" (unit); sent back to the implementer")

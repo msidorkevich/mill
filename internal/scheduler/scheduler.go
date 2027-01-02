@@ -130,8 +130,8 @@ type Scheduler struct {
 	// (GateRunner). Nil starts none: the gate commands are left to another process.
 	Gates func() (gatecmd.Deps, error)
 	// Desk is where pipelines leave the jobs of their queued agent commands; Run starts those
-	// commands (startAgents). Run closes it when it ends, so each Run needs a new one. Nil makes
-	// Run use its own.
+	// commands (startAgents). Whoever gives it closes it: Run leaves it open, without a pause,
+	// for what starts the commands after it. Nil makes Run use its own, closed when Run ends.
 	Desk *agentcmd.Desk
 
 	outMu sync.Mutex
@@ -619,6 +619,8 @@ type runState struct {
 	// gateSlots are the release functions of the gate slots held by running gate commands,
 	// by command id; each is called once its command has ended in the store.
 	gateSlots map[int64]func() error
+	// keeperCancels cancels the context of each keeper work item running, by id.
+	keeperCancels map[int64]context.CancelFunc
 	// cancels cancels each running task's own context, so one task can be interrupted alone.
 	cancels map[string]context.CancelFunc
 	// reopened names, for a running task one of whose dependencies was reopened, that
@@ -928,14 +930,17 @@ func (st *runState) inScope(goalID string) bool {
 // gate commands while the run lasts; it is stopped and waited for before Run returns. An error
 // of the executor interrupts the run, which then ends with that error.
 //
-// Run starts the queued agent commands whose jobs wait at Desk. When it ends it closes the desk
-// and waits for the running attempts; commands still queued stay queued.
+// Run starts the queued agent commands whose jobs wait at Desk. When it ends it waits for the
+// running attempts; commands still queued stay queued.
 func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	desk := s.Desk
 	if desk == nil {
 		desk = agentcmd.NewDesk()
+		defer desk.Close(errRunEnded)
+	} else {
+		// A pause is of a login this run found expired: the next one finds out by itself.
+		defer desk.Resume("")
 	}
-	defer desk.Close(errRunEnded)
 	if runsGates(o.Commands) {
 		// The run's command executor runs the gate commands: it ends with the run.
 		end := make(chan struct{})
@@ -1005,7 +1010,7 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions, desk *agentcmd.Desk) 
 	}
 	// Store writes must land even after ctx is cancelled.
 	bg := onLoop(context.WithoutCancel(ctx), o.Commands)
-	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, keeper: map[int64]store.Command{}, keeperNotes: map[int64]string{}, gateSlots: map[int64]func() error{}, stuck: map[string]bool{},
+	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, keeper: map[int64]store.Command{}, keeperNotes: map[int64]string{}, gateSlots: map[int64]func() error{}, keeperCancels: map[int64]context.CancelFunc{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, reopened: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, ancestorHolds: map[string]string{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]store.Wait{}, doneBefore: map[string]bool{}, slots: slots,
@@ -1144,8 +1149,8 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions, desk *agentcmd.Desk) 
 			// There is room: new work found by the next poll could start before a task ends. With
 			// live limits the run polls even when full: a raised limit makes room. So it does
 			// while a running task is in its gate: once it waits for one, it no longer counts in
-			// flight. And so it does while an agent command waits: one of a task in flight needs no
-			// room, and its budget or the load hold may end at any time.
+			// flight. And so it does while an agent command waits: it needs no room, and its budget
+			// or the load hold may end at any time.
 			var ok bool
 			if f, ok = s.waitOrPoll(ctx, st.done, st.slots.wake, desk.Wake(), o.PollInterval); !ok {
 				if err := s.probeReach(ctx, bg, st); err != nil {
@@ -1163,9 +1168,10 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions, desk *agentcmd.Desk) 
 				continue
 			}
 		} else {
-			// Nothing starts any more: tasks waiting for a queued attempt must not wait for it.
-			desk.Close(cmp.Or(loopErr, ctx.Err()))
-			f = <-st.done
+			var ok bool
+			if f, ok = s.awaitEnd(bg, st, cmp.Or(loopErr, ctx.Err())); !ok {
+				continue
+			}
 		}
 		if err := s.finish(bg, st, f); err != nil {
 			loopErr = errors.Join(loopErr, err)
@@ -2424,7 +2430,7 @@ func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st 
 	}
 	s.logf("%s: keeper %s started (%s)", w.TaskID, w.Kind, w.Reason)
 	release := s.holdAwake(st.o.Options, w.TaskID+": keeper "+w.Kind)
-	ctx = agentcmd.WithDesk(ctx, st.desk)
+	ctx, st.keeperCancels[w.ID] = context.WithCancel(agentcmd.WithDesk(ctx, st.desk))
 	go func() {
 		outcome, ref, err := runCommandResult(ctx, kw, w)
 		release()
@@ -2436,6 +2442,10 @@ func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st 
 // endCommandSlots forgets running command w and releases the gate slot it holds, if any.
 func (s *Scheduler) endCommandSlots(st *runState, w store.Command) error {
 	delete(st.keeper, w.ID)
+	if cancel, ok := st.keeperCancels[w.ID]; ok {
+		cancel()
+		delete(st.keeperCancels, w.ID)
+	}
 	rel := st.gateSlots[w.ID]
 	delete(st.gateSlots, w.ID)
 	if rel == nil {

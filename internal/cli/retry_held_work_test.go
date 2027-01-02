@@ -226,7 +226,7 @@ func TestRetryHeldWorkWithoutApprovalHasNothingToDo(t *testing.T) {
 	env := Env{Stdout: &out, Stderr: &out}
 	w := &runCommand{env: env, who: "keep", s: s, claimer: keeperWorkClaimer("keep"), now: time.Now,
 		opts: func() keeper.Options { return keeper.Options{} }}
-	ran, err := drainOne(context.Background(), env, s, w, scheduler.NewAgentSlots(1))
+	ran, err := drainOne(context.Background(), env, s, w)
 	if err != nil || !ran {
 		t.Fatalf("drainOne = %v, %v; want the item run\n%s", ran, err, out.String())
 	}

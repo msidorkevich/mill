@@ -97,7 +97,8 @@ func (a *aexAwake) Release() error {
 }
 
 // aexOutside leaves an attempt of task id, which the run has not in flight, at the desk and
-// returns its command and the channel its error comes on.
+// returns its command and the channel its error comes on. Something must keep the attempt from
+// starting until then, or its job may leave the desk before it is seen there.
 func (r *aexRun) aexOutside(t *testing.T, ctx context.Context, id string, end testenv.End) (store.Command, chan error) {
 	t.Helper()
 	ch := make(chan error, 1)
@@ -259,17 +260,15 @@ func TestAgentExecutorStartsAttemptOfPublishedTaskBeforeOlderOneOfPendingTask(t 
 func TestAgentExecutorRecordsWhyAQueuedAttemptDoesNotStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		inFlight int
-		outcome  pipeline.Outcome // how task x ends before the attempt is queued
-		budget   bool
-		load     bool
-		want     string
+		name    string
+		outcome pipeline.Outcome // how task x ends before the attempt is queued
+		budget  bool
+		load    bool
+		want    string
 	}{
-		{name: "budget", inFlight: 3, budget: true, want: "the goal's budget is spent"},
-		{name: "load hold", inFlight: 3, load: true, want: agentLoadHoldNote},
-		{name: "limited runner", inFlight: 3, outcome: pipeline.Outcome{RateLimited: true, LimitRunner: "claude"}, want: "runner claude rate limited"},
-		{name: "max_in_flight", inFlight: 2, want: store.InFlightFullWait(2, 2)},
+		{name: "budget", budget: true, want: "the goal's budget is spent"},
+		{name: "load hold", load: true, want: agentLoadHoldNote},
+		{name: "limited runner", outcome: pipeline.Outcome{RateLimited: true, LimitRunner: "claude"}, want: "runner claude rate limited"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -286,7 +285,7 @@ func TestAgentExecutorRecordsWhyAQueuedAttemptDoesNotStart(t *testing.T) {
 			}
 			hold := tc.outcome.RateLimited
 			xEnd := make(chan struct{})
-			sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: tc.inFlight, Desk: r.desk, Sleep: pollSleep,
+			sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 3, Desk: r.desk, Sleep: pollSleep,
 				LoadHold: func(context.Context) (bool, error) { return tc.load && held.Load(), nil },
 				RunTask: func(ctx context.Context, id string) (pipeline.Outcome, error) {
 					if id != x || !hold {
@@ -315,7 +314,7 @@ func TestAgentExecutorRecordsWhyAQueuedAttemptDoesNotStart(t *testing.T) {
 					return status(t, s, x).Status == store.TaskBlocked && s.ClaimTasks(ctx, store.NewClaimer("test"), []string{x}) == nil
 				}, end)
 			}
-			// Not under the run's ctx: the end of the run is what ends its wait.
+			// Not under the run's ctx: the end of the desk, which the run leaves open, ends its wait.
 			cmd, errs := r.aexOutside(t, testenv.HangContext(t), k, end)
 			aexAwaitNote(t, s, cmd.ID, tc.want, end)
 			if tc.budget || tc.load {
@@ -333,6 +332,7 @@ func TestAgentExecutorRecordsWhyAQueuedAttemptDoesNotStart(t *testing.T) {
 			if tc.budget || tc.load {
 				return
 			}
+			r.desk.Close(errors.New("the process ends"))
 			if err := testenv.Receive(t, "the attempt's result", errs); err == nil || len(r.started) != 0 {
 				t.Fatalf("attempt returned %v with %d attempts started, want an error and none", err, len(r.started))
 			}
@@ -496,5 +496,62 @@ func TestAgentExecutorLeavesQueuedAttemptQueuedWhenTheRunEnds(t *testing.T) {
 				t.Fatalf("the attempt is %s with %d started, want queued and none", c.State, len(r.started))
 			}
 		})
+	}
+}
+
+func TestAgentExecutorLeavesTheDeskItWasGivenOpenAndUnpaused(t *testing.T) {
+	t.Parallel()
+	s, g := newGoal(t, task{id: "a"}, task{id: "k"})
+	a, k := store.TaskID(g, "a"), store.TaskID(g, "k")
+	exqStatus(t, s, a, store.TaskRunning, store.TaskVerified)
+	r := aexNew(s, k)
+	sch := &Scheduler{Store: s, MaxParallel: 1, Desk: r.desk, RunTask: r.runTask, Sleep: pollSleep}
+	ctx, cancel := context.WithCancel(testenv.HangContext(t))
+	defer cancel()
+	ch, end := swsRunGoal(ctx, sch, g, Options{})
+	testenv.ReceiveUntil(t, "k to run", r.entered, end)
+	r.desk.Pause("claude") // as an attempt whose login expired does
+	cancel()
+	wait(t, ch)
+	if r.desk.Paused("claude") {
+		t.Error("the runner is still paused after the run")
+	}
+	// An attempt left at the desk after the run waits for what starts the commands next.
+	cmd, errs := r.aexOutside(t, testenv.HangContext(t), a, testenv.End{})
+	r.desk.Close(errors.New("the process ends"))
+	if err := testenv.Receive(t, "the attempt's result", errs); err == nil {
+		t.Error("the attempt returned no error, want one that it did not start")
+	}
+	if c := aexCommand(t, s, cmd.ID); c.State != store.CommandQueued {
+		t.Errorf("the attempt is %s, want queued", c.State)
+	}
+}
+
+func TestAgentExecutorStartsAttemptOfAKeeperPassWhileMaxInFlightIsReached(t *testing.T) {
+	t.Parallel()
+	s, g := newGoal(t, task{id: "a"}, task{id: "k"})
+	a, k := store.TaskID(g, "a"), store.TaskID(g, "k")
+	exqStatus(t, s, k, store.TaskRunning, store.TaskVerified)
+	r := aexNew(s, a)
+	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 1, Desk: r.desk, RunTask: r.runTask, Sleep: pollSleep}
+	ch, end := swsRunGoal(testenv.HangContext(t), sch, g, Options{})
+	// a holds the only place in flight and no slot, as in its gate.
+	testenv.ReceiveUntil(t, "a to run", r.entered, end)
+	// Not aexOutside: nothing holds k's attempt back, so the run may take it from the desk at once.
+	errs := make(chan error, 1)
+	ctx := testenv.HangContext(t)
+	go func() { errs <- r.attempt(ctx, k) }()
+	if id := testenv.ReceiveUntil(t, "the attempt", r.started, end); id != k {
+		t.Fatalf("the attempt of %s started, want that of %s", id, k)
+	}
+	testenv.SendUntil(t, "the attempt to end", r.finish, struct{}{}, end)
+	if err := testenv.ReceiveUntil(t, "the attempt's result", errs, end); err != nil {
+		t.Fatal(err)
+	}
+	close(r.proceed[a])
+	testenv.ReceiveUntil(t, "a's attempt", r.started, end)
+	testenv.SendUntil(t, "a's attempt to end", r.finish, struct{}{}, end)
+	if res := wait(t, ch); res.err != nil || res.res.Status != store.GoalDone {
+		t.Fatalf("RunGoal = %+v, %v", res.res, res.err)
 	}
 }

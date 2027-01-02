@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/agentcmd"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/host"
@@ -103,7 +104,7 @@ func TestCombinedHoldDefersRunMergeTickWhileUnreachable(t *testing.T) {
 	env.liveConfig = func() config.Config { return cfg }
 	s := openTestStore(t, root)
 	step := &runKeeperStep{env: env, s: s, cfg: cfg, paths: paths, claimer: store.NewClaimer("run-sync")}
-	if err := step.start(scheduler.NewAgentSlots(cfg.MaxParallel)); err != nil {
+	if err := step.start(scheduler.NewAgentSlots(cfg.MaxParallel), agentcmd.NewDesk()); err != nil {
 		t.Fatal(err)
 	}
 	ctx := testenv.HangContext(t)

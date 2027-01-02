@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/agentcmd"
 	"github.com/msidorkevich/mill/internal/store"
@@ -28,108 +29,155 @@ func (s *AgentSlots) Free() bool {
 	return a.held < a.max
 }
 
-// agentStart is a queued agent command that only room in flight and a slot keep from starting.
+// agentStart is a queued agent command that only a slot keeps from starting.
 type agentStart struct {
-	cmd store.Command
-	job agentcmd.Job
+	StartableAgent
 	// done is set when its task was done before this work on it (see doneWork).
 	done bool
 }
 
-// startAgents is the executor of agent commands. Each poll it starts every queued one it can,
-// each on its own goroutine under its own agent slot. A command needs a job waiting at the
-// run's desk, a runner that may start agents, a job whose Check does not wait, no load hold,
-// and room in flight unless its task or a keeper item on it already counts there. What keeps
-// a command back is recorded as its note. Commands of dropped and landed tasks are skipped.
-func (s *Scheduler) startAgents(ctx, bg context.Context, st *runState) error {
-	st.agentsWaiting = false
-	st.runnerHeld = map[string]bool{}
-	cmds, err := s.Store.CommandQueue(bg)
+// AgentQueue is the queue of agent commands as the executor that starts them sees it.
+type AgentQueue struct {
+	Store *store.Store
+	Desk  *agentcmd.Desk // where the jobs of the commands wait
+	Now   func() time.Time
+	Logf  func(format string, a ...any)
+	// LoadHeld reports whether a hold on new agents, such as a gate that waits for the machine
+	// load, keeps every command back. It is asked at most once, and only when it matters.
+	LoadHeld func(ctx context.Context) bool
+	// RunnerHold, when set, says why the runner of a job may not start an agent for the command
+	// now, "" when it may. Nil holds none.
+	RunnerHold func(c store.Command, job agentcmd.Job) string
+	// Running, when set, reports whether the executor still has command id from an earlier start.
+	Running func(id int64) bool
+}
+
+// StartableAgent is a queued agent command that may start once it has a slot.
+type StartableAgent struct {
+	Cmd store.Command
+	Job agentcmd.Job
+}
+
+// StartableAgents returns the queued agent commands that may start: those with a job waiting at
+// the desk, a runner that may start agents, a job whose Check does not wait, and no load hold.
+// What keeps a command back is recorded as its note; waiting is set when that is so for one with
+// a job at the desk. Commands of dropped and landed tasks are skipped. When ctx ends, none may
+// start. Store reads and writes are made under ctx without its end.
+func StartableAgents(ctx context.Context, q AgentQueue) (ready []StartableAgent, waiting bool, err error) {
+	bg := context.WithoutCancel(ctx)
+	cmds, err := q.Store.CommandQueue(bg)
 	if err != nil {
-		return fmt.Errorf("read the queued agent commands: %w; check that the mill database is readable", err)
+		return nil, false, fmt.Errorf("read the queued agent commands: %w; check that the mill database is readable", err)
 	}
-	var ready []agentStart
 	skipped := map[string]bool{}
 	loadAsked, loadHeld := false, false
 	for _, c := range cmds {
 		if c.Kind != store.CommandAgent || c.State != store.CommandQueued {
 			continue
 		}
-		if _, ok := st.agents[c.ID]; ok {
-			// Execute queued it again and its end is still on its way to st.done: the command
-			// starts only after finishAgent, which would take the new run for the ended one.
+		if q.Running != nil && q.Running(c.ID) {
+			// Execute queued it again and the executor has not handled that end yet: a new run
+			// started now would be taken for the ended one.
 			continue
 		}
-		t, err := s.Store.GetTask(bg, c.TaskID)
+		t, err := q.Store.GetTask(bg, c.TaskID)
 		if err != nil {
-			return fmt.Errorf("read task %s of agent command %d: %w", c.TaskID, c.ID, err)
+			return nil, waiting, fmt.Errorf("read task %s of agent command %d: %w", c.TaskID, c.ID, err)
 		}
 		if t.Status == store.TaskDropped || t.Status == store.TaskLanded {
 			if !skipped[t.ID] {
 				skipped[t.ID] = true
-				if err := s.skipAgents(bg, t); err != nil {
-					return err
+				if err := q.skip(bg, t); err != nil {
+					return nil, waiting, err
 				}
 			}
 			continue
 		}
-		job, ok := st.desk.Job(c.ID)
+		job, ok := q.Desk.Job(c.ID)
 		if !ok {
-			if err := s.noteAgent(bg, c, agentNoJobNote); err != nil {
-				return err
+			if err := noteAgent(bg, q.Store, c, agentNoJobNote); err != nil {
+				return nil, waiting, err
 			}
 			continue
 		}
-		_, running := st.running[c.TaskID]
 		note := ""
-		if !st.meetLimit {
-			note = st.runnerHoldNote(job.Runner, running)
-			st.runnerHeld[c.TaskID] = note != ""
+		if q.RunnerHold != nil {
+			note = q.RunnerHold(c, job)
 		}
 		if note == "" && job.Check != nil {
 			wait, err := job.Check(ctx)
 			if ctx.Err() != nil {
-				return nil // the run ends: the command stays queued
+				return nil, waiting, nil // the executor ends: the command stays queued
 			}
 			note = wait
 			if err != nil {
 				note = fmt.Sprintf("cannot check whether it may start: %v", err)
 				if c.Waiting != note {
-					s.logf("%s: agent command %d: %s; asking again", c.TaskID, c.ID, note)
+					q.Logf("%s: agent command %d: %s; asking again", c.TaskID, c.ID, note)
 				}
 			}
 		}
 		if note == "" {
 			if !loadAsked {
-				loadAsked, loadHeld = true, s.loadHeld(bg, &st.load)
+				loadAsked, loadHeld = true, q.LoadHeld(bg)
 			}
 			if loadHeld {
 				note = agentLoadHoldNote
 			}
 		}
 		if note != "" {
-			st.agentsWaiting = true
-			if err := s.noteAgent(bg, c, note); err != nil {
-				return err
+			waiting = true
+			if err := noteAgent(bg, q.Store, c, note); err != nil {
+				return nil, waiting, err
 			}
 			continue
 		}
-		done, err := s.doneWork(bg, st, c.TaskID)
+		ready = append(ready, StartableAgent{Cmd: c, Job: job})
+	}
+	return ready, waiting, nil
+}
+
+// startAgents is the executor of agent commands. Each poll it starts every queued one it can
+// (StartableAgents), each on its own goroutine under its own agent slot. What keeps a command
+// back is recorded as its note. None needs room in flight: its task or a keeper item on it
+// counts there already, or a keeper pass waits for it, which a full run must not hold up, as no
+// other pass runs meanwhile.
+func (s *Scheduler) startAgents(ctx, bg context.Context, st *runState) error {
+	st.runnerHeld = map[string]bool{}
+	startable, waiting, err := StartableAgents(ctx, AgentQueue{Store: s.Store, Desk: st.desk, Now: s.now, Logf: s.logf,
+		LoadHeld: func(ctx context.Context) bool { return s.loadHeld(ctx, &st.load) },
+		RunnerHold: func(c store.Command, job agentcmd.Job) string {
+			if st.meetLimit {
+				return ""
+			}
+			_, running := st.running[c.TaskID]
+			note := st.runnerHoldNote(job.Runner, running)
+			st.runnerHeld[c.TaskID] = note != ""
+			return note
+		},
+		Running: func(id int64) bool {
+			_, ok := st.agents[id]
+			return ok
+		}})
+	st.agentsWaiting = waiting
+	if err != nil {
+		return err
+	}
+	var ready []agentStart
+	for _, a := range startable {
+		done, err := s.doneWork(bg, st, a.Cmd.TaskID)
 		if err != nil {
 			return err
 		}
-		ready = append(ready, agentStart{cmd: c, job: job, done: done})
+		ready = append(ready, agentStart{StartableAgent: a, done: done})
 	}
 	if ready, err = s.claimAgents(ctx, bg, st, ready); err != nil {
 		return err
 	}
 	for _, r := range ready {
 		st.agentsWaiting = true
-		note := "" // a slot, or another command of its task: the store derives those
-		if n, max := st.inFlight(), s.maxInFlight(); n >= max && !st.countsInFlight(r.cmd.TaskID) {
-			note = store.InFlightFullWait(n, max)
-		}
-		if err := s.noteAgent(bg, r.cmd, note); err != nil {
+		// A slot, or another command of its task: the store derives those.
+		if err := noteAgent(bg, s.Store, r.Cmd, ""); err != nil {
 			return err
 		}
 	}
@@ -137,19 +185,16 @@ func (s *Scheduler) startAgents(ctx, bg context.Context, st *runState) error {
 }
 
 // claimAgents claims and starts commands of ready, in the order of the store's claim, while
-// there are agent slots and room in flight, and returns those left queued. Attempts on
+// there are agent slots, and returns those left queued. Attempts on
 // work that was done before (agentStart.done) go first: the fixer sets a published task running,
 // so by its status the store's claim cannot tell it from a new one.
 func (s *Scheduler) claimAgents(ctx, bg context.Context, st *runState, ready []agentStart) ([]agentStart, error) {
 	for {
-		room := st.inFlight() < s.maxInFlight()
 		var ids, first []int64
 		for _, r := range ready {
-			if room || st.countsInFlight(r.cmd.TaskID) {
-				ids = append(ids, r.cmd.ID)
-				if r.done {
-					first = append(first, r.cmd.ID)
-				}
+			ids = append(ids, r.Cmd.ID)
+			if r.done {
+				first = append(first, r.Cmd.ID)
 			}
 		}
 		if len(ids) == 0 || !st.slots.tryTake() {
@@ -180,8 +225,8 @@ func (s *Scheduler) claimAgents(ctx, bg context.Context, st *runState, ready []a
 			}
 			return ready, nil
 		}
-		i := slices.IndexFunc(ready, func(r agentStart) bool { return r.cmd.ID == cmd.ID })
-		runner := ready[i].job.Runner
+		i := slices.IndexFunc(ready, func(r agentStart) bool { return r.Cmd.ID == cmd.ID })
+		runner := ready[i].Job.Runner
 		ready = slices.Delete(ready, i, i+1)
 		if err := s.startAgent(ctx, bg, st, cmd, runner); err != nil {
 			return ready, err
@@ -251,25 +296,62 @@ func (s *Scheduler) agentEnded(bg context.Context, c store.Command) error {
 	return nil
 }
 
-// skipAgents skips the queued agent commands of t, which is dropped or landed.
-func (s *Scheduler) skipAgents(bg context.Context, t store.Task) error {
+// skip skips the queued agent commands of t, which is dropped or landed.
+func (q AgentQueue) skip(ctx context.Context, t store.Task) error {
 	reason := "its task is " + t.Status
-	n, err := s.Store.SkipQueuedAgents(bg, t.ID, 0, reason, s.now())
+	n, err := q.Store.SkipQueuedAgents(ctx, t.ID, 0, reason, q.Now())
 	if err != nil {
 		return err
 	}
 	if n > 0 {
-		s.logf("%s: queued agent command skipped: %s", t.ID, reason)
+		q.Logf("%s: queued agent command skipped: %s", t.ID, reason)
 	}
 	return nil
 }
 
 // noteAgent records note as what queued agent command c waits on, when it changed.
-func (s *Scheduler) noteAgent(bg context.Context, c store.Command, note string) error {
+func noteAgent(ctx context.Context, s *store.Store, c store.Command, note string) error {
 	if c.Waiting == note {
 		return nil
 	}
-	return s.Store.SetQueuedWait(bg, c.ID, note)
+	return s.SetQueuedWait(ctx, c.ID, note)
+}
+
+// awaitEnd waits for something active to end once nothing starts any more, because of why. A
+// task or keeper item whose attempt is queued must not wait for it: the run's own desk is
+// closed, and with a shared one (Scheduler.Desk) the context of that task or item ends, as the
+// attempts others left there stay. ok is false when it has to look again: nothing ended yet.
+func (s *Scheduler) awaitEnd(bg context.Context, st *runState, why error) (f finished, ok bool) {
+	if s.Desk == nil {
+		st.desk.Close(why)
+		return <-st.done, true
+	}
+	cmds, err := s.Store.CommandQueue(bg)
+	if err != nil {
+		// Which ones wait is not known: one left waiting would hold the run forever.
+		s.logf("the run ends: read the queued agent commands: %v; interrupting what runs", err)
+		for _, cancel := range st.cancels {
+			cancel()
+		}
+		for _, cancel := range st.keeperCancels {
+			cancel()
+		}
+		return <-st.done, true
+	}
+	for _, c := range cmds {
+		if _, waits := st.desk.Job(c.ID); !waits || c.Kind != store.CommandAgent {
+			continue
+		}
+		if cancel, ok := st.cancels[c.TaskID]; ok {
+			cancel()
+		}
+		for id, w := range st.keeper {
+			if w.TaskID == c.TaskID && w.Kind != store.CommandGate {
+				st.keeperCancels[id]()
+			}
+		}
+	}
+	return st.waitFull()
 }
 
 // countsInFlight reports whether taskID takes a unit of max_in_flight already, as a running
