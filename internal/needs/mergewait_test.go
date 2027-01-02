@@ -20,6 +20,7 @@ func TestMergeWaitDecidesFirstUnmetRule(t *testing.T) {
 		{"older head", func(f *MergeFacts) { f.CISha = "aaaaaaaaaaaa" }, "waiting: CI running at 01234567"},
 		{"not final", func(f *MergeFacts) { f.CIState = "pending" }, "waiting: CI running at 01234567"},
 		{"status not ci-green", func(f *MergeFacts) { f.TaskStatus = "published" }, "waiting: CI running at 01234567"},
+		{"status mergeable", func(f *MergeFacts) { f.TaskStatus = "mergeable" }, ""},
 		{"failed", func(f *MergeFacts) { f.CIState = "failure" }, "waiting: CI red at 01234567: checks; the keeper's CI fixer takes it"},
 		{"red with checks", func(f *MergeFacts) {
 			f.CIState, f.RedSHA, f.RedChecks = "failure", f.PublishedSha, []string{"unit"}

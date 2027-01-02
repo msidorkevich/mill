@@ -145,8 +145,9 @@ type Item struct {
 	Info bool `json:"info,omitempty"`
 	// NoPR is true for a task item whose task has no PR; a hook-failed item says so itself.
 	NoPR bool `json:"-"`
-	// CILabel is what listings print for the CI state of a merge item: "ci-green" or "ci-red"
-	// when the task has that status, else "CI running"; "" when no CI status is recorded.
+	// CILabel is what listings print for the CI state of a merge item: "ci-green" (the task is
+	// ci-green or mergeable and CI succeeded), "ci-red" (the task is ci-red and CI failed), else
+	// "CI running"; "" when no CI status is recorded.
 	CILabel string `json:"-"`
 	// The step of the keeper watch that covers the goal, what it waits on and since when
 	// (RFC 3339), and the keeper work queued ("queued: CI fixer for g1/a") or running
@@ -1196,10 +1197,11 @@ func markedReadyAfter(evs []store.Event, id, sha string, seq int64) (bool, error
 }
 
 // ciLabel is the CILabel of a merge item whose task has status and whose published head has CI
-// state ci.
+// state ci. It names the CI state, not the status: a mergeable task with green CI reads
+// "ci-green" too.
 func ciLabel(status, ci string) string {
 	switch {
-	case status == store.TaskCIGreen && ci == "success":
+	case (status == store.TaskCIGreen || status == store.TaskMergeable) && ci == "success":
 		return store.TaskCIGreen
 	case status == store.TaskCIRed && ci == "failure":
 		return store.TaskCIRed

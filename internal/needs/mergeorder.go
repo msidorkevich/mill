@@ -76,7 +76,7 @@ func MergeOrderWait(ctx context.Context, s *store.Store, taskID string) (string,
 	return "", nil
 }
 
-// CIGreenLabel is the CILabel of a ci-green merge item that waits for the PR prLabel to land
+// CIGreenLabel is the CILabel of a merge item with green CI that waits for the PR prLabel to land
 // (merge order); plain "ci-green" when prLabel is "".
 func CIGreenLabel(prLabel string) string {
 	if prLabel == "" {

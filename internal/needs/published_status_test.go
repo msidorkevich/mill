@@ -6,8 +6,9 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// tnpStatuses are the statuses a published review can be in: published, CI green and CI red.
-var tnpStatuses = []string{store.TaskPublished, store.TaskCIGreen, store.TaskCIRed}
+// tnpStatuses are the statuses a published review can be in: published, CI green, CI red and
+// mergeable.
+var tnpStatuses = []string{store.TaskPublished, store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable}
 
 // tnpPublished returns a fixture whose task g1/a is published at PR URL prURL with status status.
 func tnpPublished(t *testing.T, status, prURL string) *fixture {
