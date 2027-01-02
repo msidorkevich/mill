@@ -138,3 +138,81 @@ func TestWaitingNoteCutsToWidth(t *testing.T) {
 		t.Errorf("waitingNote other goals = %q, want %q", got, want)
 	}
 }
+
+// trpModel renders the dashboard of wrdStore with task a in status, with a recorded combined
+// check wait when wait is set and a waiting merge item when merge is set.
+func trpModel(t *testing.T, status string, wait, merge bool) *Model {
+	t.Helper()
+	s := wrdStore(t)
+	storetest.SetStatus(t, s, "g1/a", store.TaskPublished)
+	if status != store.TaskPublished {
+		storetest.SetStatus(t, s, "g1/a", status)
+	}
+	if wait {
+		g, err := s.CreateGoal(context.Background(), "Other", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ApproveGoal(context.Background(), g.ID, plan.Plan{Goal: "Other", Tasks: []taskspec.Spec{spec("x")}}); err != nil {
+			t.Fatal(err)
+		}
+		storetest.SetStatus(t, s, "g2/x", store.TaskPublished)
+		// Both heads are gated, so a combined check can take them: the wait is not dead.
+		for _, id := range []string{"g1/a", "g2/x"} {
+			if err := s.SaveBranch(context.Background(), store.Branch{TaskID: id, Name: "mill/" + id, Base: "main", HeadSHA: "abc", GateSHA: "abc"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w := store.Wait{Kind: store.WaitCombined, Tasks: []string{"g2/x"}, Detail: "internal/cli", Head: "abc", Base: "def"}
+		if err := s.SetWait(context.Background(), "g1/a", w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := wrdOptions(t, s)
+	if merge {
+		opts.Needs = func(context.Context) ([]needs.Item, error) {
+			return []needs.Item{{Kind: needs.KindMerge, Info: true, GoalID: "g1", TaskID: "g1/a", What: "waiting: CI running"}}, nil
+		}
+	}
+	m := wrdModel(t, opts, 200)
+	if wait {
+		movSelectGoal(t, m, "g1")
+	}
+	return m
+}
+
+const trpCombined = "waits for a combined check with g2/x (both change internal/cli)"
+
+func TestTasksPaneAndDetailShowCombinedCheckWaitOfCIGreenTask(t *testing.T) {
+	t.Parallel()
+	for _, merge := range []bool{false, true} {
+		m := trpModel(t, store.TaskCIGreen, true, merge)
+		if row := tslRow(t, m, "a"); !strings.Contains(row, "ci-green · "+trpCombined) || strings.Contains(row, "CI running") {
+			t.Errorf("merge item %v: row of a = %q, want the combined check wait", merge, row)
+		}
+		if out := tslDetail(t, m, "g1/a", 200); !strings.Contains(out, "waiting: "+trpCombined) {
+			t.Errorf("merge item %v: detail of a lacks the combined check wait:\n%s", merge, out)
+		}
+	}
+}
+
+func TestTasksPaneShowsMergeItemOfCIGreenTaskWithoutWait(t *testing.T) {
+	t.Parallel()
+	m := trpModel(t, store.TaskCIGreen, false, true)
+	if row := tslRow(t, m, "a"); !strings.Contains(row, "ci-green · waiting: CI running") {
+		t.Errorf("row of a = %q, want the merge item's text", row)
+	}
+}
+
+func TestTasksPaneAndDetailShowNoWaitOfMergeableTask(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ wait, merge bool }{{true, false}, {false, true}, {true, true}} {
+		m := trpModel(t, store.TaskMergeable, c.wait, c.merge)
+		if row := tslRow(t, m, "a"); !strings.Contains(row, "mergeable") || strings.Contains(row, "·") {
+			t.Errorf("%+v: row of a = %q, want mergeable without a wait", c, row)
+		}
+		if out := tslDetail(t, m, "g1/a", 200); strings.Contains(out, "waiting: ") {
+			t.Errorf("%+v: detail of a shows a wait:\n%s", c, out)
+		}
+	}
+}

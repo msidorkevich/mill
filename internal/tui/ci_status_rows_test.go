@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -41,5 +42,37 @@ func TestCIStatusRowsDrawnInColour(t *testing.T) {
 	}
 	if !strings.Contains(red, "\x1b[31m◆\x1b[0m") || !strings.Contains(red, "\x1b[31mci-red\x1b[0m") {
 		t.Errorf("ci-red row not drawn in red: %q", red)
+	}
+}
+
+func TestCIStatusRowsShowPRNumber(t *testing.T) {
+	t.Parallel()
+	for status, want := range map[string]string{
+		store.TaskPublished: "published #2",
+		store.TaskCIGreen:   "ci-green #2",
+		store.TaskCIRed:     "ci-red #2",
+		store.TaskMergeable: "\x1b[32;1mmergeable #2\x1b[0m",
+	} {
+		t.Run(status, func(t *testing.T) {
+			s := movStore(t)
+			if status != store.TaskPublished {
+				storetest.SetStatus(t, s, "g1/b", status)
+			}
+			// A later publish hook run records the URL again.
+			if err := s.RecordHookRun(context.Background(), "g1", "g1/b", store.HookRunData{Event: "publish", OutputTail: "https://example.test/pr/2\n"}); err != nil {
+				t.Fatal(err)
+			}
+			m := movModel(t, s, nil)
+			movSelectGoal(t, m, "g1")
+			row := gcsRawRow(m.View(), "◈ b")
+			if status != store.TaskMergeable {
+				row = ansiRE.ReplaceAllString(gcsRawRow(m.View(), " b  "+status), "")
+			} else if !strings.Contains(row, "\x1b[32;1m◈\x1b[0m") {
+				t.Errorf("mergeable row lacks a bold green ◈: %q", row)
+			}
+			if !strings.Contains(row, want) {
+				t.Errorf("row of b = %q, want %q", row, want)
+			}
+		})
 	}
 }
