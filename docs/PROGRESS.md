@@ -5597,6 +5597,23 @@ docs task ticks it and moves it into the goal's section.
   it had started was stopped with SIGINT, which is a clean exit, the keeper line said "the mill run
   the dashboard started failed: mill run (pid 81682) released the run lock" and the dashboard waited
   before starting another run.
+- [ ] Finding 413: a file hold delays a task and does not prevent the conflict. `g215/landing-mergeable`
+  waited about an hour because `g212/ci-fix-no-slot` and then `g212/run-shared-desk` own
+  `internal/scheduler/scheduler.go` (GR4 as it was). When `ci-fix-no-slot` was published, g212's
+  scheduler started its dependent `run-shared-desk` in the same step, before g215's scheduler saw the
+  file free. The held task then starts from master without the holder's change, so the two branches
+  conflict anyway when one lands. GR4 now lets only `depends_on` order tasks. Data from the database
+  on 2027-01-02: 1589 restacks since 2026-11-23, of which 16 needed the resolver agent and 4 `git
+  rerere`, and no resolver run failed. Since 2026-12-22 seven tasks were blocked on a conflict, all
+  in steps that do not call the resolver: preparing onto changed dependencies (`g148` twice, `g184`,
+  `g195`), restacking a fan-in task (`g154` twice) and re-publishing (`g187`). KP6 now puts those
+  steps through the resolver. The combined check found 15 breaks that only two or more branches
+  together cause (14 pairs, 1 larger set) in 744 results.
+- [ ] Finding 414: the dashboard shows a running goal as `approved` while its tasks wait on a
+  condition. g215 showed `○ approved` while `landing-mergeable` waited for a file and the other two
+  tasks waited for it. `goalstatus.Shown` reports `running` only while a task of the goal holds a
+  claim and otherwise falls back to `approved`, which reads as "not started". The goal row should
+  say `running` and name what its tasks wait on.
 
 ### Later
 

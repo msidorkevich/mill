@@ -49,7 +49,9 @@ agent, and delivers each task as its own branch for a human to review and merge 
   - acceptance items are checkable (vague ones are rejected);
   - no task is size `L` (it must be split);
   - at most K tasks per goal (the default is 20; configurable through the validation options);
-  - overlapping `owns` between tasks with no dependency path between them is reported.
+  - overlapping `owns` between tasks with no dependency path between them is reported as a
+    possible missing dependency. The planner adds `depends_on` when one task needs the other's
+    change and otherwise leaves the overlap: it does not order the tasks (GR4).
 - **PL4.** A failed validation goes back to the planner once, with the errors. A second failure
   goes to the operator.
 - **PL4a.** A valid plan that has a task of size `M` and complexity `high`, or a task with more than
@@ -67,7 +69,10 @@ agent, and delivers each task as its own branch for a human to review and merge 
 - **GR2.** A task is *ready* when all of its dependencies are verified
   (default `start_children_on: verified`, alternative `published`).
 - **GR3.** Up to N tasks run in parallel (configurable).
-- **GR4.** Two tasks with overlapping `owns` never run at the same time.
+- **GR4.** Only `depends_on` orders tasks. Tasks whose `owns` overlap and that have no dependency
+  path between them run at the same time, each from its own base. When one lands, the other is
+  restacked and its conflicts are resolved (KP6); the combined check tests them together (KP8).
+  The goal a task belongs to makes no difference: a goal only groups tasks.
 - **GR5.** Task statuses:
   `pending → running(implement|gate|verify) → verified → published → ci-green → mergeable →
   landed`, with side exits `blocked`, `failed` and `dropped`. A published task is `published`
@@ -373,7 +378,11 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   1. retry with `git rerere`;
   2. if that fails, a **resolver agent** gets only the conflicting hunks, both diffs and both
      task specs, followed by the gate and the verifier;
-  3. if that fails, the operator.
+  3. if that fails, the task gets a fix attempt with the conflict as its finding.
+
+  Every step that moves a branch goes through these steps: restacking, rebasing onto changed
+  dependencies before preparing, restacking a fan-in task, and re-publishing. None of them blocks
+  on a conflict before the resolver has run.
 - **KP7.** A gate that turns red after a restack starts a **fixer agent** with the failure log.
   This counts toward the task's attempt cap.
 - **KP7a. CI failures:** a CI failure on a stale base (the base is behind the task's restack target)
