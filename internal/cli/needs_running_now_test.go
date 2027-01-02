@@ -60,6 +60,28 @@ func TestNeedsShowsRunningNow(t *testing.T) {
 	}
 }
 
+func TestWatchAndNeedsPrintQueuedAgentRow(t *testing.T) {
+	t.Parallel()
+	root := watchRepo(t) // g1/a has a running implement attempt
+	s := openTestStore(t, root)
+	id := narQueueAgent(t, s, "g1/b", "implementer", 1, time.Now())
+	if err := s.SetQueuedWait(context.Background(), id, "the budget of the goal is spent"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"watch", "--once"}, {"watch", "g1/b", "--once"}, {"needs"}} {
+		r := run(t, root, nil, args...)
+		var row string
+		for _, l := range strings.Split(r.stdout, "\n") {
+			if l = strings.TrimPrefix(l, "  "); strings.HasPrefix(l, "g1/b  implementer #1  queued ") {
+				row = l
+			}
+		}
+		if r.code != ExitOK || !strings.HasSuffix(row, "  waits: the budget of the goal is spent") {
+			t.Errorf("%v lacks the queued agent row of g1/b: %+v", args, r)
+		}
+	}
+}
+
 func TestNeedsPrintsNoRunningNowSectionWhenNothingRuns(t *testing.T) {
 	t.Parallel()
 	root := gitRepo(t)

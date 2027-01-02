@@ -84,6 +84,7 @@ func TestWatchListsEverythingRunning(t *testing.T) {
 	if _, err := s.StartAttempt(ctx, "g1/b", 2, "implement"); err != nil {
 		t.Fatal(err)
 	}
+	narAgent(t, s, "g1/b", "implement", 2, at)
 	// A claim on g1/c held under `mill task rebase`, resolving conflicts in a.go. The claimer
 	// is this live process; only its command is set to the one the claim shows.
 	rebase := store.NewClaimer("task")
@@ -142,6 +143,7 @@ func TestWatchListsEverythingRunning(t *testing.T) {
 	if _, err := s.StartAttempt(ctx, "g1/c", 1, "implement"); err != nil {
 		t.Fatal(err)
 	}
+	narAgent(t, s, "g1/c", "implement", 1, at)
 	r = run(t, root, nil, "watch", "g1/c", "--once")
 	if r.code != ExitOK || !strings.Contains(r.stdout, "\nRunning (1)\ng1/c  implement #1  running ") || strings.Contains(r.stdout, "claimed by") {
 		t.Errorf("watch g1/c = %+v, want only its agent counted under Running", r)

@@ -2,12 +2,14 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/agentcmd"
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/plan"
@@ -16,6 +18,55 @@ import (
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
+
+// narAgent queues the agent command of attempt n of role on task at at, and claims and starts
+// it for this process.
+func narAgent(t *testing.T, s *store.Store, task, role string, n int, at time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	id := narQueueAgent(t, s, task, role, n, at)
+	c := store.NewClaimer("run")
+	if _, ok, err := s.ClaimCommandPending(ctx, c, at, store.ClaimFilter{Kinds: []string{store.CommandAgent}, IDs: []int64{id}}); err != nil || !ok {
+		t.Fatalf("claim the agent of %s: %v, %v", task, ok, err)
+	}
+	if err := s.StartCommand(ctx, id, c.Owner, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// narEndAgents ends every agent command in the queue of s as failed.
+func narEndAgents(t *testing.T, s *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	cmds, err := s.CommandQueue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cmds {
+		if c.Kind != store.CommandAgent {
+			continue
+		}
+		if err := s.FinishCommand(ctx, c.ID, store.CommandFailed, "failed", "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// narQueueAgent queues the agent command of attempt n of role on task at at.
+func narQueueAgent(t *testing.T, s *store.Store, task, role string, n int, at time.Time) int64 {
+	t.Helper()
+	in := agentcmd.Input{Task: task, Attempt: n, Role: role}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, queued, err := s.QueueCommand(context.Background(),
+		store.QueueSpec{Kind: store.CommandAgent, TaskID: task, Key: agentcmd.Key(in), Input: b}, at)
+	if err != nil || !queued {
+		t.Fatalf("queue the agent of %s: %v, %v", task, queued, err)
+	}
+	return id
+}
 
 // watchRepo has goal g1 with tasks a and b; a has a running implement attempt whose stream
 // ends in a Bash call, with usage recorded on the attempt row.
@@ -62,6 +113,11 @@ func watchRepo(t *testing.T) string {
 	if err := s.UpdateAttemptUsage(ctx, id, budget.Usage{InputTokens: 1000, OutputTokens: 234, CostUSD: 0.5}, true); err != nil {
 		t.Fatal(err)
 	}
+	attempts, err := s.RunningAttempts(ctx)
+	if err != nil || len(attempts) != 1 {
+		t.Fatalf("running attempts = %+v, %v", attempts, err)
+	}
+	narAgent(t, s, "g1/a", "implement", 2, attempts[0].StartedAt)
 	return root
 }
 

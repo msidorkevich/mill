@@ -35,8 +35,8 @@ func groupOf(r Row) group {
 	switch r.Kind {
 	case KindWait:
 		return waitGroup(r.Wait.Kind, r.Dead)
-	case KindCommand:
-		if r.State != store.CommandQueued {
+	case KindCommand, KindAgent:
+		if !queuedCommand(r) {
 			return groupRunning
 		}
 		if fullClass.MatchString(r.Waits) {
@@ -45,6 +45,17 @@ func groupOf(r Row) group {
 		return groupClears // another command of its task, a claim or the executor's next look
 	}
 	return groupRunning
+}
+
+// queuedCommand reports whether r is the row of a queued command, an agent one included.
+func queuedCommand(r Row) bool {
+	switch r.Kind {
+	case KindCommand:
+		return r.State == store.CommandQueued
+	case KindAgent:
+		return r.CommandState == store.CommandQueued
+	}
+	return false
 }
 
 // waitGroup is the group of a wait of kind. A kind this mill does not know needs the operator, as

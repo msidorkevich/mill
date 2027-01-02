@@ -150,6 +150,7 @@ func TestGoalShowAndWatchPrintWaitReasonOfPendingTask(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	narEndAgents(t, s)
 	storetest.SetStatus(t, s, "g1/a", store.TaskFailed)
 	if out := cslRender(t, paths, s); !strings.Contains(out, "failed\n\n"+want[1:]) || strings.Contains(out, "nothing running") {
 		t.Errorf("idle watch:\n%s", out)
@@ -224,6 +225,7 @@ g1/a  #2       implement  1m05s    1,234   ~$0.50  Bash go test ./...
 	if err := s.FinishAttempt(ctx, attempts[0].ID, "failed", attempts[0].Usage, false, "", ""); err != nil {
 		t.Fatal(err)
 	}
+	narEndAgents(t, s)
 	storetest.SetStatus(t, s, "g1/a", store.TaskPending)
 	watch("all tasks: 1 pending, 1 blocked\n\nNeeds you (1)\ng1/b  blocked: the checks failed; resolve it, then run: mill task retry g1/b\n")
 }
