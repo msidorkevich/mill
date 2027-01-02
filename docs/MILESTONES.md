@@ -542,8 +542,13 @@ step deletes the inline code it replaces**; no step leaves the old path as a fal
    between passes decides anything, so a dead wait is decided again on the next pass. The
    decisions are written as pure functions of the stored state (state in, commands out), still in
    today's packages, so that M13 moves them instead of rewriting them.
+6. **Blocks clear themselves.** Every block records a condition or a decision (CQ12). The
+   blocks that today fall back to `operator` with no action get a condition: a gate that fails on
+   the base tip, a publish refused because the re-gate failed on the base, a merge check whose
+   failing test another task owns. The rest get a decision with a TUI key. A red base gets one
+   fix goal, and the tasks it breaks wait for that goal (CQ13).
 
-**Requirements:** CQ1–CQ11, KP0, KP8.
+**Requirements:** CQ1–CQ13, KP0, KP8.
 **Exit criteria:**
 
 - a test with a gate slot busy for a long time shows that, meanwhile, a green PR of another task
@@ -559,7 +564,11 @@ step deletes the inline code it replaces**; no step leaves the old path as a fal
 - every wait is recorded as a kind and a reference, and a test over every wait kind shows that
   each reference is live or the next pass decides again: a task whose gate already ran but whose
   re-publish was never queued is re-published, and a green, combined-checked PR left a draft is
-  marked ready, each within one pass.
+  marked ready, each within one pass;
+- a test over every place that blocks a task shows that each block records a condition or a
+  decision with an action, and a test with the base red shows one fix goal drafted and started,
+  every task whose gate fails on that base tip held until the goal lands, and those tasks
+  retried without an attempt once it does.
 
 ## M13. Pure core and state machines
 

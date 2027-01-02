@@ -5549,6 +5549,10 @@ docs task ticks it and moves it into the goal's section.
   blocked ("Next: `mill run g212 --retry-blocked`"), and the run only watched PRs. The two retried
   tasks stayed `pending` until the run was restarted. A retry or `mill task edit` should wake the
   goal's scheduler, or the run should keep a goal scheduled while any of its tasks is blocked.
+  The same gap stops new goals: with a run holding the lock, `mill plan approve g215` printed
+  "Next: `mill run g215`", `mill run g215` answered that the running scheduler "already covers
+  goal g215", and no g215 task started until the run was restarted. It happened again after the
+  retries of `store-pr-url` and `executor-stops-ended-command` at 14:30.
 - [ ] Finding 406: a docs task with no dependencies publishes before the code it documents.
   `g211/docs-autonomy-gaps` (#1645) had no `depends_on`, published first and ticked findings 379,
   398, 401 and 402 as fixed while none of their code had landed; with no dependency it had no
@@ -5566,6 +5570,33 @@ docs task ticks it and moves it into the goal's section.
   waits on, because waits are shown only for pending and approved verified tasks. GR5 now adds
   the `mergeable` status for a PR the keeper marked ready, and UI4 shows the PR number and the
   wait of a `ci-green` task.
+- [ ] Finding 409: mill marked two PRs ready before its combined check covered them, and master
+  went red. #1653 (`g212/store-agent-restart`) and #1655 (`g212/agentcmd-own-run`) were marked
+  ready ("green, its base landed"); the next combined check's probe of the pair went red, but
+  neither PR went back to draft. Both were merged, and
+  `TestAgentRunJoinsItsCommandOfADeadProcessAndSkipsOtherAttempts/left_running` failed on master:
+  one expects a dead process's agent command to be queued again, the other ends it as
+  interrupted. The verifier of `agentcmd-own-run` had named this interaction as a follow-up. A PR
+  should not be marked ready while a combined check with an overlapping ready branch is pending,
+  and a red probe should turn the ready PRs of the pair it blames back to draft.
+- [ ] Finding 410: a red base blocks every task on the operator. After finding 409,
+  `g215/store-pr-url` ("fails on the starting point too; fix it on master") and
+  `g211/executor-stops-ended-command` (publish refused because the re-gate failed) were blocked
+  until someone retried them, and `g212/block-needs-decision` waited for a dependency. Mill took
+  the failure for a flaky test, because it passed in a combined check whose merge already held
+  the fix (#1657), and drafted g216 as a flaky fix; only `g215/graph-mergeable-pr` was held on
+  it. See CQ13.
+- [ ] Finding 411: a merge check reopens a task that cannot fix it. `g212/store-agent-waits`
+  failed its merge check against its sibling `g212/pipeline-run-command` four times. The failing
+  test was in `pipeline-run-command`'s own file (`attempt_command_test.go` still expected
+  `skipped`), and each attempt said so and changed nothing, until the task was blocked on the
+  operator after three verdicts. The check should reopen the task that owns the failing test, or
+  hold the other one until it changes (CQ12). In every attempt the implementer's compound shell
+  calls (`cat …; git branch -a`) were also denied by the permission rules.
+- [ ] Finding 412: the dashboard counts an operator's stop of its run as a failure. After the run
+  it had started was stopped with SIGINT, which is a clean exit, the keeper line said "the mill run
+  the dashboard started failed: mill run (pid 81682) released the run lock" and the dashboard waited
+  before starting another run.
 
 ### Later
 
