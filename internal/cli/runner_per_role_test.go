@@ -33,8 +33,8 @@ const rprPlan = `{
 }`
 
 // rprFakeOpencode writes an opencode executable that appends a line to a.txt in its working
-// directory and replays the recorded edit stream, whose final answer gets the notes field the
-// implementer schema requires.
+// directory and replays the recorded edit stream, whose final answer gets the fields the
+// implementer schema requires: notes and needs_decision.
 func rprFakeOpencode(t *testing.T) string {
 	t.Helper()
 	raw, err := fs.ReadFile(testdata.FS, "opencode/v2.4.1-edit.jsonl")
@@ -45,7 +45,7 @@ func rprFakeOpencode(t *testing.T) string {
 	if !strings.Contains(string(raw), old) {
 		t.Fatalf("the edit fixture has no final answer %s", old)
 	}
-	fixture := strings.Replace(string(raw), old, `\"files_changed\": [\"a.txt\"], \"notes\": \"\"}`, 1)
+	fixture := strings.Replace(string(raw), old, `\"files_changed\": [\"a.txt\"], \"notes\": \"\", \"needs_decision\": false}`, 1)
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "stream.jsonl")
 	if err := os.WriteFile(fp, []byte(fixture), 0o644); err != nil {

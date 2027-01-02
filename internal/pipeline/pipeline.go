@@ -642,6 +642,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			}
 
 			var summary string
+			var needsDecision bool
 			switch impl, perr := prompt.ParseImplementer(ar.res.Output); {
 			case ar.res.Status == runner.StatusTransient:
 				// Not the task's fault: no finding, and the next attempt keeps the findings
@@ -657,7 +658,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			case perr != nil:
 				findings = []prompt.Finding{{Source: "mill", Issue: perr.Error()}}
 			default:
-				findings, summary = nil, impl.Summary
+				findings, summary, needsDecision = nil, impl.Summary, impl.NeedsDecision
 			}
 
 			// commit whatever changed, even after a failed run, so the next attempt builds on it
@@ -680,6 +681,12 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			}
 			if transient {
 				continue
+			}
+			if needsDecision && !changed {
+				// Another attempt would meet the same question: only the operator can answer it.
+				// A sleep during the run does not change that, so it must not clear the block.
+				out.slept = false
+				return p.block(ctx, t.ID, store.PhaseImplement, strx.OneLine(summary), out, nil)
 			}
 			if br.HeadSHA == "" || br.HeadSHA == startSHA {
 				findings = append(findings, prompt.Finding{Source: "mill", Issue: "no changes were made: the worktree is identical to its starting point"})
