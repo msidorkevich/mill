@@ -95,7 +95,9 @@ func (d Deps) now() time.Time {
 
 // Run queues the attempt in as an agent command, waits until it may start, runs job in this
 // process and ends the command with job's End. Other queued attempts of the task are skipped as
-// superseded first, and a queued command of the same key is joined instead of adding one.
+// superseded first, and a queued command of the same key is joined instead of adding one. So is
+// one a dead process claimed but never started; one it started ends as interrupted, and a new
+// command is queued.
 //
 // An error of job.Run ends the command failed and is returned; ErrNotReady puts it back in the
 // queue instead. When ctx ends before the attempt starts, or Check fails, the command stays
@@ -134,8 +136,8 @@ func Run(ctx context.Context, d Deps, in Input, priority int, reason string, job
 	}
 }
 
-// queue skips the other queued agent commands of in's task and queues in, or joins the queued
-// command of its key, and returns the command's id.
+// queue skips the other queued agent commands of in's task and queues in, or joins the active
+// command of its key that the store keeps, and returns the command's id.
 func queue(ctx context.Context, d Deps, in Input, priority int, reason string) (int64, error) {
 	if in.Task == "" || in.Role == "" {
 		return 0, fmt.Errorf("queue %s: the task and the role are required; pass both", Key(in))
@@ -172,7 +174,7 @@ func claimReady(ctx context.Context, d Deps, c store.Claimer, id int64, job Job)
 		return store.Command{}, false, err
 	}
 	switch cur.State {
-	case store.CommandQueued, store.CommandRunning: // the claim queues a dead process's again
+	case store.CommandQueued, store.CommandRunning: // the claim settles those of dead processes
 	default:
 		return store.Command{}, false, fmt.Errorf("agent command %d ended %s before it started here (%s); run the attempt again if it is still wanted", id, cur.State, cur.Outcome)
 	}
