@@ -121,6 +121,9 @@ type Task struct {
 	// RestackWait is why the task waits to be restacked (see SetRestackWait), '' when it does
 	// not; a status change, a restack block and a recorded restack clear it.
 	RestackWait string `json:"restack_wait,omitempty"`
+	// PRURL is the PR URL of the task's branch (branches.pr_url), "" when it has no branch row
+	// or no hook printed one.
+	PRURL string `json:"-"`
 }
 
 func (s *Store) ts() string { return s.now().UTC().Format(timeLayout) }
@@ -198,7 +201,7 @@ func (s *Store) CreateTask(ctx context.Context, spec taskspec.Spec) error {
 const taskCols = `id, goal_id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason,
 	model, status, phase, reason, created_at, updated_at, approved_at, approved_attempt, repo_root, repo_remote,
 	held_by, return_status, restack_from, sent_back, publish_blocked, publish_block_cause, clear_kind, clear_ref, clear_free,
-	restack_wait, wait`
+	restack_wait, wait, COALESCE((SELECT b.pr_url FROM branches b WHERE b.task_id = tasks.id), '')`
 
 // scanTask reads one row of taskCols into a Task. A store scoped to a repository returns
 // *OtherRepoError for a task of another repository.
@@ -211,7 +214,7 @@ func (s *Store) scanTask(r rowScanner) (Task, error) {
 	if err := r.Scan(&t.ID, &goal, &t.Title, &t.Kind, &t.Spec.Spec, &acc, &chk, &own, &t.Size, &t.Complexity,
 		&t.ComplexityReason, &t.Model, &t.Status, &t.Phase, &t.Reason, &created, &updated, &approvedAt,
 		&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus, &t.RestackBlockedFrom, &t.SentBack, &t.PublishBlocked,
-		&t.PublishBlockCause, &clear.Kind, &clear.Ref, &clear.Free, &restackWait, &wait); err != nil {
+		&t.PublishBlockCause, &clear.Kind, &clear.Ref, &clear.Free, &restackWait, &wait, &t.PRURL); err != nil {
 		return Task{}, err
 	}
 	if err := s.otherRepo("task", t.ID, t.Repo); err != nil {
