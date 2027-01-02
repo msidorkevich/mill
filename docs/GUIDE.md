@@ -464,7 +464,7 @@ mill plan "add a --json flag to list"   # the planner writes a plan; creates dra
 mill plan --file plan.json      # validate, create draft goal g1; prints every problem and creates nothing if invalid
 mill plan show g1               # (of an approved goal: reads the task and dependency rows, so tasks and dependencies added later show) a Graph: task tree, then tasks in dependency order with complexity, model and estimated cost; checks are untrusted until approved (--json, --color)
 mill plan edit g1               # edit in $EDITOR (default vi); or: mill plan edit g1 --file plan.json
-mill plan approve g1            # create the goal's tasks; the plan can no longer be edited
+mill plan approve g1            # create the goal's tasks; the plan can no longer be edited; starts mill run in the background when no run holds the run lock (log .mill/runs/run-approve-<UTC time>.log)
 mill goal add-task g1 --file task.json   # add one task to an approved goal; depends_on may name the goal's tasks
 mill plan discard g1            # delete a draft goal you no longer want (only a draft without tasks)
 mill goal list                  # ID, STATUS, TASKS (finished/total; dropped tasks count as finished), TOKENS, COST, TITLE (--json); landed and dropped goals are hidden
@@ -636,6 +636,13 @@ of package <pkg>, but depends on task "<dep>" that changes <pkg>; give <glob> to
 golden glob into the `owns` of the task that changes the package. Like the others it is built in,
 needs no profile key, and is sent back to the planner once together with the other warnings (see
 below).
+
+`mill plan` and `mill goal add-task` also warn when a task's check selects a test that lives in a file the
+task does not own: a `go test -run` pattern and package that select a test defined in a file outside the
+task's `owns`. The warning is `selected-test-owner`, it names the test and the file, and it refuses nothing:
+the plan is still created and the task still added. Give the test's file to the task that owns it, or narrow
+the check's `-run` pattern. A check whose pattern is invalid, or whose test file cannot be read, also gets
+the warning, because mill cannot decide it.
 
 When a plan has such warnings, `mill plan` sends them back to the planner once, in a single revision
 call. The warnings that trigger it are the broad task checks, parallel tasks that share a test
@@ -1920,7 +1927,10 @@ The commands are listed above; this is the order to use them in.
 2. **Review.** `mill plan show g1` lists the tasks in dependency order. Read the `checks`: they
    are commands mill will run, and are untrusted until you approve.
 3. **Edit.** `mill plan edit g1` changes the draft. Repeat show and edit until the plan is right.
-4. **Approve.** `mill plan approve g1` creates the tasks and freezes the plan.
+4. **Approve.** `mill plan approve g1` creates the tasks and freezes the plan. When no run holds the run
+   lock, it also starts `mill run` in the background, with its output in
+   `.mill/runs/run-approve-<UTC time>.log` (the UTC time of the start). With a run running, that run
+   picks the goal up.
 5. **Run.** `mill run g1` runs the tasks in dependency order. Check progress any time, from
    another terminal, with `mill goal show g1`, or watch the running agents live with
    `mill watch g1`: one line per running attempt with elapsed time, billable tokens, estimated
@@ -3076,6 +3086,13 @@ used up, the keeper logs `CI jobs <names> got no runner at <sha> again after 3 r
 again` and does nothing more for that head. A new head starts the count again. It needs a `status` hook
 (see [CI status](REFERENCE.md#ci-status)); without one there is no re-run.
 
+**Cancelled CI runs.** A workflow run of the head that was cancelled, for example by a force-push that
+starts the workflow twice and cancels one of the two runs, is re-run by the keeper once per published
+head, through the status hook's `rerun` event. Until the run has been re-run and its checks have passed,
+the PR stays a draft, so a cancelled run never lets a PR be marked ready. The keeper records a `ci-rerun`
+event with the reason `cancelled`. A second cancellation at the same head is only logged, and the re-run
+is not a flaky re-run.
+
 **Children of a landed parent.** When a parent lands, each child that was published onto the parent's
 review branch is moved onto the base branch and pushed in the same keeper pass, so the child does not
 wait for `mill sync`. An approved child that is verified but not published yet is moved the same way.
@@ -3169,6 +3186,10 @@ The check then releases the claims it holds on the ready branches. The next pass
 branches (as `mill sync` does) and rechecks the branches that are still ready.
 The check also watches for merges while a probe's gate runs, every merge check interval (1 minute),
 and cancels the running gate when a ready branch merged.
+
+**Combined check: the stopped probe.** When the check stops because a ready branch merged or moved (changed
+during a probe), it stops its probe: a queued probe is cancelled, and a running probe's gate is stopped. No
+second probe starts beside it, so the next pass rechecks the branches that are still ready.
 
 **Combined check: how a failure is reported.** The branches are merged in order, and each branch
 is probed with the ready branches it stacks on (its dependencies that are also ready, directly or
@@ -3378,6 +3399,9 @@ queued row, why it waits. There are four kinds of row, for example:
 - an operation started from the command line, such as `mill task rebase`, with the step it is in:
   `rebase g1/d  step: restack  held 1m`.
 
+A combined-check probe is a gate, and its row names the branches it merges: `combined check g1/a, g2/b  running 2m`.
+A probe with no branches shows as `combined check repo`.
+
 The examples show the kind of information each row carries; the pane shows the exact wording.
 
 **Why a queued command waits.** A queued row gives one of these reasons:
@@ -3499,7 +3523,7 @@ the output panel, so locking and recovery behave exactly as on the command line.
 
 | Key | Action (pane) |
 | --- | --- |
-| `A` or `enter` | approve the selected draft plan (Goals); `A` also approves the plan of the goal shown in Tasks or the selected "approve the plan" item in Needs you |
+| `A` or `enter` | approve the selected draft plan (Goals); `A` also approves the plan of the goal shown in Tasks or the selected "approve the plan" item in Needs you. As `mill plan approve` does, it starts `mill run` in the background when no run holds the run lock, with its log in `.mill/runs/run-approve-<UTC time>.log`; with a run running, that run picks the goal up |
 | `n` | plan a new goal, from a typed description (Goals) |
 | `R` | run the selected goal (Goals, or a "run the goal" or stuck item in Needs you) in the background; while a goal-limited run holds the run lock it adds the goal to that run instead (see "Running several goals at once" below): `mill run <goal>` runs detached, in its own session, with its output appended to `.mill/runs/<goal>-run.log` (`tail -f` it, or watch the Tasks pane), and quitting or restarting the TUI never interrupts it |
 | `S` | run every goal of the selection's repository (`mill run` without a goal) in the background, with its output appended to `.mill/runs/run.log`; see "Running several goals at once" below |

@@ -5286,7 +5286,7 @@ docs task ticks it and moves it into the goal's section.
   host stops a worker's tree ("the herdr pane running the worker ... was closed or killed before
   ..."). Mill re-ran CI each time and, after the second failure, drafted and approved `g200` by
   itself. Fixed in `g200/fix-flaky-test` (#1558).
-- [ ] Finding 379: a restack's force-push starts the CI workflow twice, and the cancelled run blocks
+- [x] Finding 379: a restack's force-push starts the CI workflow twice, and the cancelled run blocks
   the merge. On #1553 and #1565 GitHub started two `pull_request` runs of `check` within a second;
   the workflow cancelled one, which leaves cancelled `check` and `scope` runs on the head. GitHub
   then rates the pull request "unstable" and refuses the merge ("Some checks are not completed
@@ -5296,6 +5296,10 @@ docs task ticks it and moves it into the goal's section.
   and the workflow should start once per push. It happened again on #1639 (2027-01-01): runs
   53192071546 (green) and 53192071768 (cancelled at start) for one push; mill marked it ready,
   GitHub refused the merge until the operator re-ran the cancelled run.
+  Fixed in g211 (hook-cancelled-run-mark, keeper-rerun-cancelled-run, github-hook-cancelled-run): the GitHub
+  hook reports each cancelled workflow run of a PR as a pending check with the `run` mark, and the keeper
+  re-runs it once per published head (`ci-rerun` with reason `cancelled`), so the PR stays a draft until its
+  checks pass. The workflow still starts twice per push, because no workflow file changed.
 - [x] Finding 380: the gate does not run the end-to-end tests, so a run-loop bug is first found by
   CI. `g198/keeper-regate-commands` passed its gate and its verifier, then CI failed six
   `internal/cli` end-to-end tests ("waited 15m for g1/c to be restacked and re-published"), which
@@ -5489,10 +5493,13 @@ docs task ticks it and moves it into the goal's section.
   same pass the approval queue ran its own publish gate at that commit outside the queue, so
   `make check` ran twice and Running now showed one. Fixed in g209 (#1624): the publish gate is a
   queued gate command and waits for one already queued or running for the same key.
-- [ ] Finding 398: an approved goal does not start when no run is running. The run the dashboard
+- [x] Finding 398: an approved goal does not start when no run is running. The run the dashboard
   starts exits with "Nothing left to watch" once every goal has landed; a goal approved later
   waits until someone starts `mill run`. `mill plan approve` (and the dashboard's approve) should
   start a run, or wake the dashboard to start one.
+  Fixed in g211 (plan-approve-starts-run): `mill plan approve` and the dashboard's `A` start `mill run` in the
+  background when no run holds the run lock, logging to `.mill/runs/run-approve-<UTC time>.log`; with a run
+  running, that run picks the goal up. See "Goal workflow" in GUIDE.md.
 - [x] Finding 399: a task's phase stays `waiting for gate` while its gate runs. The pipeline set the
   phase when it queued the gate command, and nothing changed it when the executor started the
   command, so the dashboard showed `running (waiting for gate)` during `make check` (gate commands
@@ -5502,17 +5509,25 @@ docs task ticks it and moves it into the goal's section.
   tests were in files other tasks own, so its `owns` had to grow. Mill ran attempts 3 and 4 with
   the same result, until the goal budget blocked the task. An attempt with no changes whose
   summary asks for a decision should block the task for the operator at once.
-- [ ] Finding 401: a task's checks can select tests in files the task does not own. The checks of
+- [x] Finding 401: a task's checks can select tests in files the task does not own. The checks of
   `g208/running-now-groups` ran `go test -run 'RunningNow' ./internal/cli/`, which selects
   `TestNeedsShowsRunningNow` in a file owned by `g208/nowrun-wait-rows`; the task changed what
   that test asserts, so it could not pass. `mill plan` and `mill goal add-task` could warn when a
   check selects tests in files outside the task's `owns`.
-- [ ] Finding 402: a stopped combined check leaves its probe running. On 2027-01-01 18:46 the check
+  Fixed in g211 (plan-selected-test-warning, plan-commands-test-warning): the plan warning
+  `selected-test-owner` names the test and its file when a check's `go test -run` and package select a test
+  outside the task's `owns`, or when the check cannot be decided. It warns and refuses nothing. See
+  "Plan warnings" in REFERENCE.md.
+- [x] Finding 402: a stopped combined check leaves its probe running. On 2027-01-01 18:46 the check
   stopped because `g208/tui-typed-waits` merged during it, but its probe (gate command 700) ran to
   the end while the next probe (701) ran beside it: two full suites, one wasted. A stopped check
   should skip its queued probe and stop its running one. Running now also labels probes
   `gate repo`; it should name the combined check and its branches. No command cancels a queued
   command by hand.
+  Fixed in g211 (store-stop-command, executor-stops-ended-command, combined-stops-probe,
+  running-now-probe-label): a stopped check cancels its queued probe and stops its running one, and Running
+  now shows a probe as `combined check <branches>` (`combined check repo` with no branches). See
+  "Combined check" in GUIDE.md.
 - [ ] Finding 403: with `restack_gate = "ci"` a conflict with a sibling that just landed is found
   only in CI. `g208/remove-wait-strings` was rebased onto master after `g208/running-now-groups`
   landed; its gate was deferred to CI, which failed on `TestRowsOperationShowsMovePhaseAsStep`
