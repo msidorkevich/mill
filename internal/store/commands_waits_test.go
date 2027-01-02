@@ -23,7 +23,7 @@ func cwCommands(t *testing.T, s *Store) string {
 func cwWaits(t *testing.T, s *Store, maxGates int) map[int64]string {
 	t.Helper()
 	before := cwCommands(t, s)
-	waits, err := s.QueuedCommandWaits(context.Background(), maxGates)
+	waits, err := s.QueuedCommandWaits(context.Background(), 2, maxGates)
 	if err != nil {
 		t.Fatalf("QueuedCommandWaits(%d): %v", maxGates, err)
 	}
@@ -144,7 +144,7 @@ func TestQueuedCommandWaitsRefusesAGateLimitBelowOne(t *testing.T) {
 	t.Parallel()
 	s := claimStore(t, nil)
 	for _, max := range []int{0, -1} {
-		_, err := s.QueuedCommandWaits(context.Background(), max)
+		_, err := s.QueuedCommandWaits(context.Background(), 1, max)
 		if err == nil || !strings.Contains(err.Error(), "max_parallel_gates") {
 			t.Errorf("QueuedCommandWaits(%d) = %v; want an error naming max_parallel_gates", max, err)
 		}

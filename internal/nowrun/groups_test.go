@@ -15,10 +15,13 @@ import (
 // maxGates is the gate limit the group tests read queued waits with.
 const maxGates = 2
 
+// maxAgents is the agent limit the group tests read queued waits with.
+const maxAgents = 2
+
 // grpOptions are Options that read why the queued commands of s wait from s.
 func grpOptions(s *store.Store) Options {
 	return Options{QueuedWaits: func(ctx context.Context) (map[int64]string, error) {
-		return s.QueuedCommandWaits(ctx, maxGates)
+		return s.QueuedCommandWaits(ctx, maxAgents, maxGates)
 	}}
 }
 
@@ -138,6 +141,19 @@ func TestRowsGroupQueuedForAnotherReasonIsNotQueuedForASlot(t *testing.T) {
 		"Blocked, clears by itself (1)",
 		"gate a  queued 3m04s  waits: waiting for the executor to take it",
 	)
+}
+
+func TestRowsGroupAgentsOfFullSlotClassesAreQueuedForASlot(t *testing.T) {
+	t.Parallel()
+	rows := []Row{
+		{Kind: KindCommand, TaskID: "a", State: store.CommandQueued, Waits: store.AgentsFullWait(2, 2)},
+		{Kind: KindCommand, TaskID: "b", State: store.CommandQueued, Waits: store.InFlightFullWait(3, 3)},
+	}
+	got := Filter(rows, func(Row) bool { return true })
+	want := "Queued for a slot (2): agents 2 of 2 in use, max_in_flight 3 of 3 in use"
+	if len(got) != 3 || got[0].Kind != KindHeader || got[0].What != want {
+		t.Errorf("rows = %+v, want both under the header %q", got, want)
+	}
 }
 
 func TestRowsGroupHidesTheHolderOfThePrintingProcessOnly(t *testing.T) {

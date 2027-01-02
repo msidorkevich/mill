@@ -16,12 +16,12 @@ import (
 )
 
 // runningOptions returns the nowrun.Options mill watch, mill needs and the dashboard read the
-// Running now rows of s with: cfg's max_parallel_gates for why queued commands wait, and the
-// waitOptions of the repository at root.
+// Running now rows of s with: cfg's max_parallel and max_parallel_gates for why queued commands
+// wait, and the waitOptions of the repository at root.
 func runningOptions(s *store.Store, root string, cfg config.Config, now func() time.Time) nowrun.Options {
 	return nowrun.Options{
 		QueuedWaits: func(ctx context.Context) (map[int64]string, error) {
-			return s.QueuedCommandWaits(ctx, cfg.MaxParallelGates)
+			return s.QueuedCommandWaits(ctx, cfg.MaxParallel, cfg.MaxParallelGates)
 		},
 		Waits: waitOptions(s, root, cfg, now),
 	}
