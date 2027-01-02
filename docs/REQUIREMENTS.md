@@ -69,11 +69,16 @@ agent, and delivers each task as its own branch for a human to review and merge 
 - **GR3.** Up to N tasks run in parallel (configurable).
 - **GR4.** Two tasks with overlapping `owns` never run at the same time.
 - **GR5.** Task statuses:
-  `pending → running(implement|gate|verify) → verified → published → landed`,
-  with side exits `blocked`, `failed` and `dropped`. A published task is `published` until CI
-  reports on its head, then `ci-green` (the latest final CI result for its published head is a
-  success) or `ci-red` (a failure); both are published statuses, and a red or green task that is
-  restacked or re-published is `published` again. Only the harness changes status.
+  `pending → running(implement|gate|verify) → verified → published → ci-green → mergeable →
+  landed`, with side exits `blocked`, `failed` and `dropped`. A published task is `published`
+  until CI reports on its head, then `ci-green` (the latest final CI result for its published
+  head is a success) or `ci-red` (a failure). A `ci-green` task becomes `mergeable` when the
+  keeper marks its PR ready for review (the `marked-ready` event): mill has nothing left to check,
+  and the PR waits only for the operator's merge. So `ci-green` means that CI passed and mill
+  still holds the PR (a combined check, the merge order, a parent that has not landed). `ci-green`,
+  `ci-red` and `mergeable` are published statuses; a task in any of them that is restacked or
+  re-published is `published` again, and a task lands from any of them when its PR merges. Only
+  the harness changes status.
 - **GR6.** Crash recovery: after a restart, interrupted attempts are re-queued, and nothing is
   pushed twice.
 - **GR7.** Crash recovery runs under the run lock (one mill run per repository, held with a
@@ -518,8 +523,9 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
     a PR task, `Merge #N (<task>) first`, created on publish and resolved on update once it landed.
     Both forges get a `mill/merge-order` commit status on the head: pending ("waits for #N") while
     the PR targets a dependency's review branch, success once it targets the base branch.
-  - Drafts: a stacked PR is created as a draft, and the hook never changes the draft flag after
-    that. Marking it ready for review is the operator's step; mill does not do it.
+  - Drafts: a PR is created as a draft. The keeper marks it ready for review once CI is green
+    and nothing holds it (no unlanded parent, no combined check it waits for), and the task
+    becomes `mergeable` (GR5).
   - One loop: `mill run` is one loop. Each tick (`merge_check_interval`) lands merged PRs and
     runs a keeper pass over every goal with unlanded verified or published work, while it starts
     tasks only for the run's goals. It exits when its work is done and no goal is published and
@@ -686,8 +692,10 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   operate:
   - **Goals:** every goal, newest first, with status, a progress bar (tasks landed and verified
     out of all), spend, and a mark when it has items in "Needs you";
-  - **Tasks:** the selected goal's tasks as a tree (UI5), each with status, attempt, cost and,
-    for running tasks, the current step and its duration;
+  - **Tasks:** the selected goal's tasks as a tree (UI5), each with status, attempt, cost, the
+    PR number of a task that has a PR (`ci-green #1654`), the current step and its duration for
+    a running task, and what a pending, approved verified or `ci-green` task waits on (CQ10),
+    such as `waits for a combined check with <tasks>`;
   - **Needs you:** the items of UI6 across all goals. With `publish = "auto"` there are no
     approve items: a published task shows "review and merge PR #N" with its link, and an
     approved goal with pending work and no live run shows "run the goal" [R];
@@ -728,10 +736,11 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   An item disappears as soon as its condition clears. The count is shown in the dashboard's
   title so it is visible from a glance.
 - **UI7. Colours.** Status colours are consistent across panes and commands: done/landed green,
-  running yellow, blocked/failed red, published/in review blue, `ci-green` (published, CI passed)
-  green, `ci-red` (published, CI failed) red, pending grey; `ci-green` and `ci-red` keep the ◆ mark
-  of published tasks. "Needs you" items are highlighted. Colour is never the only signal: every
-  status keeps its mark (✔ ● ✖ ◆ ○). `NO_COLOR` and non-terminal output disable colours.
+  running yellow, blocked/failed red, published/in review blue, `ci-green` (published, CI passed,
+  mill still holds the PR) green, `ci-red` (published, CI failed) red, `mergeable` (PR ready for
+  review, waits for the operator's merge) bold green, pending grey; `ci-green` and `ci-red` keep
+  the ◆ mark of published tasks, and `mergeable` has its own ◈ mark. "Needs you" items are
+  highlighted. Colour is never the only signal: every status keeps its mark (✔ ● ✖ ◆ ◈ ○). `NO_COLOR` and non-terminal output disable colours.
 - **UI8. Actions from the dashboard.** The UI3 keys act on the selected task or "Needs you"
   item (approve, request changes, reject, retry, open worktree, log), so every item can be
   resolved without leaving the screen.
