@@ -16,8 +16,9 @@ import (
 type Node struct {
 	ID     string // unique within the graph; edges refer to it
 	Label  string // what is shown for the node (for tasks: the local id)
-	Status string // task status: landed, ci-green, ci-red, published, verified, running, pending, blocked, failed, dropped
+	Status string // task status: landed, mergeable, ci-green, ci-red, published, verified, running, pending, blocked, failed, dropped
 	Phase  string // what a running task is doing (implement, gate, verify, …); "" when not known
+	PR     string // the task's PR number as text ("1650"); "" when none. Shown for published, ci-green, ci-red and mergeable only
 }
 
 // Edge says that task From depends on task To.
@@ -33,10 +34,11 @@ type Graph struct {
 }
 
 // statusOrder is the order statuses are counted and styled in.
-var statusOrder = []string{"landed", "ci-green", "ci-red", "published", "verified", "running", "pending", "blocked", "failed", "dropped"}
+var statusOrder = []string{"landed", "mergeable", "ci-green", "ci-red", "published", "verified", "running", "pending", "blocked", "failed", "dropped"}
 
 var marks = map[string]string{
 	"landed":    "✔",
+	"mergeable": "◈",
 	"ci-green":  "◆",
 	"ci-red":    "◆",
 	"published": "◆",
@@ -160,6 +162,7 @@ func statuses(count map[string]int) []string {
 
 var classDefs = map[string]string{
 	"landed":    "fill:#2da44e,stroke:#1a7f37,color:#ffffff",
+	"mergeable": "fill:#1a7f37,stroke:#116329,color:#ffffff",
 	"ci-green":  "fill:#8ddb8c,stroke:#2da44e,color:#000000",
 	"ci-red":    "fill:#ff8182,stroke:#cf222e,color:#000000",
 	"published": "fill:#0969da,stroke:#0550ae,color:#ffffff",

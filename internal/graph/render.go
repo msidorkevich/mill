@@ -10,6 +10,7 @@ import (
 // colors maps a status to its SGR colour code.
 var colors = map[string]string{
 	"landed":    "32",
+	"mergeable": "32;1",
 	"ci-green":  "32",
 	"ci-red":    "31",
 	"published": "34",
@@ -37,16 +38,22 @@ var phaseStyles = map[string]struct{ mark, color string }{
 	"restacking":       {"↻", "34"},
 }
 
+// prStatuses are the statuses whose status column shows the PR number after the status word.
+var prStatuses = map[string]bool{"published": true, "ci-green": true, "ci-red": true, "mergeable": true}
+
 // rowStyle returns the mark, status column text and SGR colour ("" for none) of r: a
-// running row with a phase shows "running (<phase>)" in the phase's mark and colour.
+// running row with a phase shows "running (<phase>)" in the phase's mark and colour, and a
+// published, ci-green, ci-red or mergeable row with a PR shows "<status> #<PR>".
 func rowStyle(r Row) (mark, text, color string) {
 	mark, text, color = Mark(r.Status), r.Status, colors[r.Status]
-	if r.Status != "running" || r.Phase == "" {
-		return mark, text, color
+	if r.Status == "running" && r.Phase != "" {
+		text = "running (" + r.Phase + ")"
+		if st, ok := phaseStyles[r.Phase]; ok {
+			mark, color = st.mark, st.color
+		}
 	}
-	text = "running (" + r.Phase + ")"
-	if st, ok := phaseStyles[r.Phase]; ok {
-		mark, color = st.mark, st.color
+	if r.PR != "" && prStatuses[r.Status] {
+		text += " #" + r.PR
 	}
 	return mark, text, color
 }
@@ -66,9 +73,10 @@ func paint(s, status string, color bool) string {
 
 // RenderTree writes rows (from Tree) one per line: tree art, status mark, label and a
 // status column aligned across rows (a running task with a phase shows "running (<phase>)"
-// with the phase's own mark and colour), then "⇐ joins …" for a join and "+ waits for …" for
-// a task with extra dependencies not yet verified (verified, published, ci-green, ci-red,
-// landed and dropped ones are left out). With color, the mark and status are drawn in the status colour and a
+// with the phase's own mark and colour; a published, ci-green, ci-red or mergeable task with
+// a PR shows "<status> #<PR>"), then "⇐ joins …" for a join and "+ waits for …" for
+// a task with extra dependencies not yet verified (verified, published, mergeable, ci-green,
+// ci-red, landed and dropped ones are left out). With color, the mark and status are drawn in the status colour and a
 // waits-for entry that is blocked or failed is red. It writes no
 // counts line; callers add Counts.
 func RenderTree(w io.Writer, rows []Row, color bool) error {

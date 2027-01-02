@@ -33,11 +33,87 @@ func TestCIStatusCountsKnownInStatusOrder(t *testing.T) {
 
 func TestCIStatusHasMarkAndStatusOrderPosition(t *testing.T) {
 	t.Parallel()
-	got := statusOrder[:4]
-	check(t, strings.Join(got, ","), "landed,ci-green,ci-red,published")
+	got := statusOrder[:5]
+	check(t, strings.Join(got, ","), "landed,mergeable,ci-green,ci-red,published")
 	for _, s := range []string{"ci-green", "ci-red"} {
 		if Mark(s) != "◆" {
 			t.Errorf("Mark(%q) = %q, want ◆", s, Mark(s))
+		}
+	}
+}
+
+func TestCIStatusCountsMergeableAfterLandedBeforeCIGreen(t *testing.T) {
+	t.Parallel()
+	g := Graph{Nodes: []Node{
+		{ID: "g", Label: "g", Status: "ci-green"},
+		{ID: "m", Label: "m", Status: "mergeable"},
+		{ID: "l", Label: "l", Status: "landed"},
+	}}
+	check(t, Counts(g), "3 tasks: 1 landed, 1 mergeable, 1 ci-green")
+}
+
+func TestCIStatusMergeableDrawsMarkAndStatusInBoldGreen(t *testing.T) {
+	t.Parallel()
+	out := renderString(t, Graph{Nodes: []Node{{ID: "m", Label: "m", Status: "mergeable"}}}, true)
+	check(t, out, "\x1b[32;1m◈\x1b[0m m  \x1b[32;1mmergeable\x1b[0m\n")
+}
+
+func TestCIStatusWaitsForSkipsMergeable(t *testing.T) {
+	t.Parallel()
+	// b hangs under r, so the mergeable m is an extra dependency of b.
+	g := Graph{
+		Nodes: []Node{
+			{ID: "r", Label: "r", Status: "verified"},
+			{ID: "m", Label: "m", Status: "mergeable"},
+			{ID: "b", Label: "b", Status: "running"},
+		},
+		Edges: []Edge{{"b", "r"}, {"b", "m"}},
+	}
+	rows, err := Tree(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Label == "b" && len(r.WaitsFor) != 0 {
+			t.Errorf("b waits for %v, want nothing: mergeable is done", r.WaitsFor)
+		}
+	}
+	if out := renderString(t, g, false); strings.Contains(out, "waits for") {
+		t.Errorf("waits-for shown for mergeable:\n%s", out)
+	}
+}
+
+func TestCIStatusMermaidMergeableClass(t *testing.T) {
+	t.Parallel()
+	g := Graph{
+		Nodes: []Node{
+			{ID: "l", Label: "l", Status: "landed"},
+			{ID: "m", Label: "m", Status: "mergeable"},
+			{ID: "g", Label: "g", Status: "ci-green"},
+		},
+		Edges: []Edge{{"m", "l"}, {"g", "l"}},
+	}
+	out := mermaid(t, g)
+	var landed, mergeable, green string
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "  classDef mergeable "):
+			mergeable = strings.TrimPrefix(line, "  classDef mergeable ")
+		case strings.HasPrefix(line, "  classDef landed "):
+			landed = strings.TrimPrefix(line, "  classDef landed ")
+		case strings.HasPrefix(line, "  classDef ci_green "):
+			green = strings.TrimPrefix(line, "  classDef ci_green ")
+		}
+	}
+	if mergeable == "" {
+		t.Fatalf("no classDef mergeable in:\n%s", out)
+	}
+	if mergeable == landed || mergeable == green {
+		t.Errorf("mergeable classDef %q must differ from landed %q and ci-green %q", mergeable, landed, green)
+	}
+	for _, want := range []string{"  m[\"m<br/>mergeable\"]", "  class m mergeable"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
 		}
 	}
 }
