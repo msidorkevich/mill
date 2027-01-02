@@ -511,12 +511,6 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))
 		transient = false
 		out.slept = false
-		// A request recorded while the run was going joins the scope of the next attempt.
-		if n > prev+1 {
-			if requests, err = ScopeRequests(ctx, p.Store, t.ID); err != nil {
-				return out, err
-			}
-		}
 
 		// An attempt after a failed gate waits for an agent slot.
 		if err := p.acquire(ctx, slot, runner.RoleImplementer); err != nil {
@@ -562,13 +556,43 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			if implModel == "" {
 				return p.block(ctx, t.ID, store.PhaseImplement, implWhy, out, nil)
 			}
-			st, err := p.startAttempt(ctx, t, n, runner.RoleImplementer, limits, false)
+			timeout := p.Cfg.Runner.AttemptTimeout.Duration
+			if retryTimeout > 0 {
+				timeout, retryTimeout = retryTimeout, 0
+			}
+			st, ar, err := p.runAttempt(ctx, t, n, runner.RoleImplementer, limits, false, func(ctx context.Context) (agentWork, error) {
+				// A request recorded while the run was going or the attempt waited joins its scope.
+				var err error
+				if requests, err = ScopeRequests(ctx, p.Store, t.ID); err != nil {
+					return agentWork{}, err
+				}
+				savedPatch, err := p.offeredPatch(ctx, t.ID, n)
+				if err != nil {
+					return agentWork{}, err
+				}
+				var earlier []prompt.AttemptFindings
+				if n > 1 {
+					if earlier, err = EarlierFindings(ctx, p.Store, t.ID); err != nil {
+						return agentWork{}, err
+					}
+				}
+				implPrompt, err := p.implementerPrompt(ctx, t, prompt.ImplementerInput{
+					EarlierFindings: earlier,
+					Task:            t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev - extra - reran - uncounted, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
+					NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint, SavedPatch: savedPatch,
+				})
+				if err != nil {
+					return agentWork{}, err
+				}
+				return agentWork{model: implModel, why: implWhy, prompt: implPrompt, schema: prompt.ImplementerSchema, tools: ImplementerTools,
+					timeout: timeout, dir: br.Worktree, logDir: logDir}, nil
+			})
 			if err != nil {
 				return out, err
 			}
 			if st.id == 0 {
-				if st.waited {
-					// The wait for budget is no attempt.
+				if st.waited || st.paused {
+					// The wait for budget is no attempt, nor is one whose runner is paused.
 					out.Attempts--
 				}
 				if st.paused {
@@ -576,38 +600,6 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				}
 				out.budgetRef = st.budget
 				return p.block(ctx, t.ID, store.PhaseImplement, st.stop, out, nil)
-			}
-			if st.waited {
-				// A request recorded during the wait joins this attempt.
-				if requests, err = ScopeRequests(ctx, p.Store, t.ID); err != nil {
-					return out, errors.Join(err, p.cancelStart(ctx, st.id))
-				}
-			}
-			savedPatch, err := p.offeredPatch(ctx, t.ID, n)
-			if err != nil {
-				return out, errors.Join(err, p.cancelStart(ctx, st.id))
-			}
-			var earlier []prompt.AttemptFindings
-			if n > 1 {
-				if earlier, err = EarlierFindings(ctx, p.Store, t.ID); err != nil {
-					return out, errors.Join(err, p.cancelStart(ctx, st.id))
-				}
-			}
-			implPrompt, err := p.implementerPrompt(ctx, t, prompt.ImplementerInput{
-				EarlierFindings: earlier,
-				Task:            t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev - extra - reran - uncounted, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
-				NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint, SavedPatch: savedPatch,
-			})
-			if err != nil {
-				return out, errors.Join(err, p.cancelStart(ctx, st.id))
-			}
-			timeout := p.Cfg.Runner.AttemptTimeout.Duration
-			if retryTimeout > 0 {
-				timeout, retryTimeout = retryTimeout, 0
-			}
-			ar, err := p.agent(ctx, t, st.id, n, runner.RoleImplementer, implModel, implWhy, implPrompt, prompt.ImplementerSchema, ImplementerTools, limits, timeout, br.Worktree, logDir)
-			if err != nil {
-				return out, err
 			}
 			if ar.authExpired {
 				return p.pauseAuth(ctx, t, &br, n, runner.RoleImplementer, true, out)
@@ -1248,7 +1240,46 @@ func (p *Pipeline) verify(ctx context.Context, t store.Task, v *verifyStep, out 
 // verify): it says what went wrong.
 func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, out Outcome) (_ Outcome, findings []prompt.Finding, done bool, noVerdict string, err error) {
 	n := v.n
-	st, err := p.startAttempt(ctx, t, n, runner.RoleVerifier, v.limits, false)
+	var head string // the worktree's HEAD as the verifier started
+	var requests []prompt.Finding
+	st, vr, err := p.runAttempt(ctx, t, n, runner.RoleVerifier, v.limits, false, func(ctx context.Context) (agentWork, error) {
+		if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseVerify, ""); err != nil {
+			return agentWork{}, err
+		}
+		diff, err := gitx.Diff(ctx, v.br.Worktree, v.startSHA)
+		if err != nil {
+			return agentWork{}, err
+		}
+		stat, err := gitx.DiffStat(ctx, v.br.Worktree, v.startSHA)
+		if err != nil {
+			return agentWork{}, err
+		}
+		if err := writeFile(filepath.Join(v.logDir, "diff.patch"), diff); err != nil {
+			return agentWork{}, err
+		}
+		sibs, err := p.siblings(ctx, t)
+		if err != nil {
+			return agentWork{}, err
+		}
+		bc, err := p.baseChanges(ctx, t, v.br, n)
+		if err != nil {
+			return agentWork{}, err
+		}
+		if requests, err = ScopeRequests(ctx, p.Store, t.ID); err != nil {
+			return agentWork{}, err
+		}
+		scopeFiles, err := p.Store.TaskScopeFiles(ctx, t.ID)
+		if err != nil {
+			return agentWork{}, fmt.Errorf("read the scope files of %s for the verifier prompt: %w", t.ID, err)
+		}
+		verPrompt := prompt.Verifier(prompt.VerifierInput{ScopeFiles: scopeFiles, Task: t.Spec, BaseSHA: v.startSHA, Diff: diff, DiffStat: stat, Gate: v.gate, OutsideOwns: v.outside, Flaky: v.flaky, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
+		verModel, verWhy := p.verifierModel(v.implModel)
+		if head, err = gitx.RevParse(ctx, v.br.Worktree, "HEAD"); err != nil {
+			return agentWork{}, fmt.Errorf("read HEAD of worktree %s before the verifier of attempt %d: %w; check that it is a git worktree", v.br.Worktree, n, err)
+		}
+		return agentWork{model: verModel, why: verWhy, prompt: verPrompt, schema: prompt.VerifierSchema, tools: VerifierTools,
+			timeout: p.Cfg.Runner.AttemptTimeout.Duration, dir: v.br.Worktree, logDir: v.logDir}, nil
+	})
 	if err != nil {
 		return out, nil, true, "", err
 	}
@@ -1260,53 +1291,6 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 			out.budgetRef = st.budget
 			out, err = p.block(ctx, t.ID, store.PhaseVerify, st.stop, out, nil)
 		}
-		return out, nil, true, "", err
-	}
-	ran := false
-	defer func() {
-		if !ran {
-			err = errors.Join(err, p.cancelStart(ctx, st.id))
-		}
-	}()
-	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseVerify, ""); err != nil {
-		return out, nil, true, "", err
-	}
-	diff, err := gitx.Diff(ctx, v.br.Worktree, v.startSHA)
-	if err != nil {
-		return out, nil, true, "", err
-	}
-	stat, err := gitx.DiffStat(ctx, v.br.Worktree, v.startSHA)
-	if err != nil {
-		return out, nil, true, "", err
-	}
-	if err := writeFile(filepath.Join(v.logDir, "diff.patch"), diff); err != nil {
-		return out, nil, true, "", err
-	}
-	sibs, err := p.siblings(ctx, t)
-	if err != nil {
-		return out, nil, true, "", err
-	}
-	bc, err := p.baseChanges(ctx, t, v.br, n)
-	if err != nil {
-		return out, nil, true, "", err
-	}
-	requests, err := ScopeRequests(ctx, p.Store, t.ID)
-	if err != nil {
-		return out, nil, true, "", err
-	}
-	scopeFiles, err := p.Store.TaskScopeFiles(ctx, t.ID)
-	if err != nil {
-		return out, nil, true, "", fmt.Errorf("read the scope files of %s for the verifier prompt: %w", t.ID, err)
-	}
-	verPrompt := prompt.Verifier(prompt.VerifierInput{ScopeFiles: scopeFiles, Task: t.Spec, BaseSHA: v.startSHA, Diff: diff, DiffStat: stat, Gate: v.gate, OutsideOwns: v.outside, Flaky: v.flaky, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
-	verModel, verWhy := p.verifierModel(v.implModel)
-	head, err := gitx.RevParse(ctx, v.br.Worktree, "HEAD")
-	if err != nil {
-		return out, nil, true, "", fmt.Errorf("read HEAD of worktree %s before the verifier of attempt %d: %w; check that it is a git worktree", v.br.Worktree, n, err)
-	}
-	ran = true
-	vr, err := p.agent(ctx, t, st.id, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, v.limits, p.Cfg.Runner.AttemptTimeout.Duration, v.br.Worktree, v.logDir)
-	if err != nil {
 		return out, nil, true, "", err
 	}
 	// A verifier that changed the worktree reviewed something else than the change: its
@@ -2082,7 +2066,7 @@ type agentRun struct {
 	timedOut bool
 }
 
-// agent runs one agent as attempt row id, which startAttempt inserted, with budget
+// agent runs one agent as attempt row id, which runAttempt inserted, with budget
 // enforcement (BG1) and records how the attempt ended.
 // model is the model the agent runs on and modelWhy why it was chosen; both are recorded on
 // the attempt. The run is stopped after timeout.

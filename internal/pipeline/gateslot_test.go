@@ -299,8 +299,12 @@ func TestTaskGateWithoutGateEndFailsAndQueuesNothing(t *testing.T) {
 	if len(cs) != 0 {
 		t.Fatalf("queued commands = %+v, want none: no executor waits for them", cs)
 	}
-	if _, err := e.p.Store.CommandByID(context.Background(), 1); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("command 1: err = %v, want not found: nothing was queued", err)
+	// The implementer's agent command is the only one there ever was.
+	if c, err := e.p.Store.CommandByID(context.Background(), 1); err != nil || c.Kind != store.CommandAgent {
+		t.Fatalf("command 1 = %+v, %v; want the implementer's", c, err)
+	}
+	if _, err := e.p.Store.CommandByID(context.Background(), 2); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("command 2: err = %v, want not found: no gate was queued", err)
 	}
 	if evs := e.events(t, "orphan", "task-gate"); len(evs) != 0 {
 		t.Fatalf("task-gate events = %v, want none", evs)
