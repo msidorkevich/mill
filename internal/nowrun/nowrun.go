@@ -19,7 +19,7 @@ type Kind string
 const (
 	KindHeader    Kind = "header"    // the header line of a group of rows; What is its text
 	KindCommand   Kind = "command"   // a queued or running command of the command queue
-	KindAgent     Kind = "agent"     // a running agent attempt
+	KindAgent     Kind = "agent"     // a queued or running agent command
 	KindOperation Kind = "operation" // a claim a mill command holds on a task without a command
 	KindWait      Kind = "wait"      // a task that waits, with why
 )
@@ -27,10 +27,11 @@ const (
 // Row is one thing that runs now or waits. TaskID is "" for a repository command. What is the
 // command kind (or, in the row after a running command, the step it is in), the agent role or
 // the claiming command; State is the command state, the
-// attempt ('#<n>'), the step of an operation or the status of a waiting task. Waits is why the
+// attempt ('#<n>'), the step of an operation or the status of a waiting task. CommandState is the
+// state of the command of an agent row, "" in other rows. Waits is why the
 // row waits, "" when it does not. Only a wait row has Wait, what its task waits on, and Dead,
 // whether nothing will end that wait; the Waits of a dead one says why. Position is the place, from
-// 1, of a queued command that waits only for a slot in the order they start, 0 in other rows.
+// 1, of a queued command or agent row that waits only for a slot in the order they start, 0 in other rows.
 // Holder is "" when this process holds the command. Busy is whether something runs on the task of a
 // wait row, so the operator cannot act on it yet. Branches are the task ids a combined check probe
 // merges, on its row and on the row of its step; nil for any other row.
@@ -47,10 +48,12 @@ type Row struct {
 	Since    time.Time
 	Branches []string
 
+	CommandState string
+
 	Position int
 	Busy     bool
 
-	commandID int64 // the command of a command row, 0 in other rows and the row of a step
+	commandID int64 // the command of a command or agent row, 0 in other rows and the row of a step
 	step      bool  // the row is the step of the running command before it
 }
 
@@ -71,10 +74,6 @@ func Rows(ctx context.Context, s *store.Store, o Options) ([]Row, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list running now rows: commands: %w", err)
 	}
-	agents, err := agentRows(ctx, s)
-	if err != nil {
-		return nil, fmt.Errorf("list running now rows: agents: %w", err)
-	}
 	operations, err := operationRows(ctx, s)
 	if err != nil {
 		return nil, fmt.Errorf("list running now rows: operations: %w", err)
@@ -85,7 +84,6 @@ func Rows(ctx context.Context, s *store.Store, o Options) ([]Row, error) {
 	}
 	var out []Row
 	out = append(out, commands...)
-	out = append(out, agents...)
 	out = append(out, operations...)
 	out = append(out, waiting...)
 	out, err = arrange(ctx, s, out)
@@ -123,7 +121,18 @@ func Line(r Row, now time.Time) string {
 		}
 		return line
 	case KindAgent:
-		return fmt.Sprintf("%s  %s %s  running %s", r.TaskID, r.What, r.State, Elapsed(now.Sub(r.Since)))
+		state := "running"
+		if queuedCommand(r) {
+			state = store.CommandQueued
+		}
+		line := fmt.Sprintf("%s  %s %s  %s %s", r.TaskID, r.What, r.State, state, Elapsed(now.Sub(r.Since)))
+		if r.Position > 0 { // the header names the full class
+			return fmt.Sprintf("%d. %s", r.Position, line)
+		}
+		if queuedCommand(r) && r.Waits != "" {
+			line += "  waits: " + r.Waits
+		}
+		return line
 	case KindOperation:
 		step := r.State
 		if step == "" {

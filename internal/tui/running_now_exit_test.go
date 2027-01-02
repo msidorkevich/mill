@@ -2,12 +2,14 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/agentcmd"
 	"github.com/msidorkevich/mill/internal/nowrun"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/store"
@@ -69,7 +71,20 @@ func rnxStore(t *testing.T) *store.Store {
 		t.Fatal(err)
 	}
 
-	if _, err := s.StartAttempt(ctx, "g1/b", 1, "implementer"); err != nil {
+	in := agentcmd.Input{Task: "g1/b", Attempt: 1, Role: "implementer"}
+	input, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, _, err := s.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandAgent, TaskID: in.Task, Key: agentcmd.Key(in), Input: input}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := store.Claimer{Owner: "agent-owner", PID: 103, Command: "run", Executable: "mill"}
+	if _, ok, err := s.ClaimCommandPending(ctx, runner, clock, store.ClaimFilter{Kinds: []string{store.CommandAgent}, IDs: []int64{agent}}); err != nil || !ok {
+		t.Fatalf("claim the agent of g1/b: ok=%v err=%v", ok, err)
+	}
+	if err := s.StartCommand(ctx, agent, runner.Owner, clock); err != nil {
 		t.Fatal(err)
 	}
 

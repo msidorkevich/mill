@@ -121,12 +121,9 @@ func queue(t *testing.T, s *store.Store, kind, task string) int64 {
 }
 
 func TestRowsListsEverySource(t *testing.T) {
-	ctx := context.Background()
 	s := openStore(t)
 	addTasks(t, s, "a", "b", "c", "d")
-	if _, err := s.StartAttempt(ctx, "a", 1, "implementer"); err != nil {
-		t.Fatal(err)
-	}
+	narStart(t, s, narQueue(t, s, "a", "implementer", 1, t0), t0)
 	queue(t, s, store.CommandGate, "d")
 	claim(t, s, "sync", 4242, "c")
 	setWait(t, s, "b", agentSlot)
@@ -239,21 +236,6 @@ func TestRowsQueuedWaitsErrorNamesCommandsSource(t *testing.T) {
 	}})
 	if err == nil || !strings.Contains(err.Error(), "commands") || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err = %v, want one naming the commands source", err)
-	}
-}
-
-func TestRowsAgentRowShowsRoleAndAttempt(t *testing.T) {
-	s := openStore(t)
-	addTasks(t, s, "a")
-	if _, err := s.StartAttempt(context.Background(), "a", 2, "verifier"); err != nil {
-		t.Fatal(err)
-	}
-	got := rows(t, s, Options{QueuedWaits: noWaits})
-	if len(got) != 1 || got[0].Kind != KindAgent || got[0].What != "verifier" || got[0].State != "#2" || !got[0].Since.Equal(t0) {
-		t.Fatalf("rows = %+v, want one verifier #2 agent row", got)
-	}
-	if l := Line(got[0], now); l != "a  verifier #2  running 3m04s" {
-		t.Fatalf("line = %q", l)
 	}
 }
 
@@ -479,6 +461,10 @@ func TestLineFormatsAgentRow(t *testing.T) {
 	r := Row{Kind: KindAgent, TaskID: "g1/a", What: "implementer", State: "#3", Since: t0}
 	if got := Line(r, now); got != "g1/a  implementer #3  running 3m04s" {
 		t.Fatalf("line = %q", got)
+	}
+	r.CommandState, r.Waits = store.CommandQueued, "the budget is spent"
+	if got := Line(r, now); got != "g1/a  implementer #3  queued 3m04s  waits: the budget is spent" {
+		t.Fatalf("queued line = %q", got)
 	}
 }
 

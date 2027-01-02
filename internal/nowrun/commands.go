@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/msidorkevich/mill/internal/agentcmd"
 	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// commandRows lists every queued and running command of the command queue. A claimed command
+// commandRows lists every queued and running command of the command queue, an agent command as
+// a KindAgent row. A claimed command
 // that has not started waits on its Waiting note; a queued one on what o.QueuedWaits says.
 // A running command with a step has a second row for the step right after its own.
 func commandRows(ctx context.Context, s *store.Store, o Options) ([]Row, error) {
@@ -46,6 +48,13 @@ func commandRows(ctx context.Context, s *store.Store, o Options) ([]Row, error) 
 		}
 		if c.State == store.CommandQueued {
 			r.Waits = waits[c.ID]
+		}
+		if c.Kind == store.CommandAgent {
+			in, err := agentcmd.ParseInput(c)
+			if err != nil {
+				return nil, err
+			}
+			r.Kind, r.What, r.State, r.CommandState = KindAgent, in.Role, fmt.Sprintf("#%d", in.Attempt), c.State
 		}
 		out = append(out, r)
 		if c.State == store.CommandRunning && c.Step != "" {
