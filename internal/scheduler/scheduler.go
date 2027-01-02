@@ -2350,8 +2350,7 @@ func (s *Scheduler) gatePriority(bg context.Context, taskID string) (int, error)
 	if err != nil {
 		return 0, fmt.Errorf("read task %s of a gate command: %w", taskID, err)
 	}
-	switch t.Status {
-	case store.TaskVerified, store.TaskPublished, store.TaskCIGreen, store.TaskCIRed:
+	if t.Status == store.TaskVerified || store.IsPublished(t.Status) {
 		return store.KeeperGatePriority, nil
 	}
 	return 0, nil

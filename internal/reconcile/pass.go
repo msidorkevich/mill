@@ -79,7 +79,7 @@ func addLooseTasks(ctx context.Context, d Deps, s *Snapshot) (map[string]bool, e
 	}
 	var g Goal
 	for _, status := range []string{store.TaskPublished, store.TaskCIGreen, store.TaskCIRed,
-		store.TaskVerified, store.TaskBlocked, store.TaskFailed, store.TaskPending, store.TaskRunning} {
+		store.TaskMergeable, store.TaskVerified, store.TaskBlocked, store.TaskFailed, store.TaskPending, store.TaskRunning} {
 		ts, err := d.Store.TaskSummaries(ctx, status)
 		if err != nil {
 			return nil, fmt.Errorf("list the %s tasks: %w", status, err)

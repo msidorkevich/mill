@@ -5,24 +5,26 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 )
 
 func TestSyncLandsMergedCIGreenAndCIRedTasks(t *testing.T) {
 	t.Parallel()
-	o, bare, _ := lbFixture(t, []string{"green", "red", "open"}, "green", "red", "open")
+	o, bare, _ := lbFixture(t, []string{"green", "red", "mergeable", "open"}, "green", "red", "mergeable", "open")
 	ctx := context.Background()
 	storetest.SetStatus(t, o.Store, "green", store.TaskCIGreen)
 	storetest.SetStatus(t, o.Store, "red", store.TaskCIRed)
-	storetest.SetStatus(t, o.Store, "open", store.TaskCIGreen)
-	lbMergeIntoRemote(t, o, bare, "green", "red")
+	storetest.SetStatus(t, o.Store, "mergeable", store.TaskMergeable)
+	storetest.SetStatus(t, o.Store, "open", store.TaskMergeable)
+	lbMergeIntoRemote(t, o, bare, "green", "red", "mergeable")
 
 	res, err := Sync(ctx, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"green", "red"} {
+	for _, id := range []string{"green", "red", "mergeable"} {
 		if got := landAnyStatus(t, o, id); got != store.TaskLanded || !landAnyLanded(res, id) {
 			t.Errorf("%s: status = %s, landed = %+v; want it landed", id, got, res.Landed)
 		}
@@ -34,14 +36,14 @@ func TestSyncLandsMergedCIGreenAndCIRedTasks(t *testing.T) {
 			t.Errorf("%s: task-landed events = %v, want one at %s", id, evs, br.PublishedSHA)
 		}
 	}
-	if got := landAnyStatus(t, o, "open"); got != store.TaskCIGreen {
-		t.Errorf("open: status = %s, want it left ci-green", got)
+	if got := landAnyStatus(t, o, "open"); got != store.TaskMergeable {
+		t.Errorf("open: status = %s, want it left mergeable", got)
 	}
 }
 
 func TestLandIfMergedLandsCIGreenAndCIRedTask(t *testing.T) {
 	t.Parallel()
-	for _, st := range []string{store.TaskCIGreen, store.TaskCIRed} {
+	for _, st := range []string{store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable} {
 		t.Run(st, func(t *testing.T) {
 			t.Parallel()
 			o, bare, _ := landCheckPublished(t)
@@ -84,7 +86,7 @@ func sypStack(t *testing.T, status string) Options {
 
 func TestSyncRestacksTaskInEveryPublishedStatus(t *testing.T) {
 	t.Parallel()
-	for _, st := range []string{store.TaskPublished, store.TaskCIGreen, store.TaskCIRed} {
+	for _, st := range []string{store.TaskPublished, store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable} {
 		for _, blocked := range []bool{false, true} {
 			name := st
 			if blocked {
@@ -130,7 +132,7 @@ func TestSyncRestacksTaskInEveryPublishedStatus(t *testing.T) {
 
 func TestReviewOffItsParentIsStaleInEveryPublishedStatus(t *testing.T) {
 	t.Parallel()
-	for _, st := range []string{store.TaskPublished, store.TaskCIGreen, store.TaskCIRed} {
+	for _, st := range []string{store.TaskPublished, store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable} {
 		t.Run(st, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
@@ -146,6 +148,44 @@ func TestReviewOffItsParentIsStaleInEveryPublishedStatus(t *testing.T) {
 			res := newResult(o)
 			if stale, err := newSyncer(o, &res, nil).publishedStale(ctx, tk, br); err != nil || !stale {
 				t.Errorf("publishedStale = %v, %v; want true", stale, err)
+			}
+		})
+	}
+}
+
+func TestSyncRepublishesRestackedTaskAsPublished(t *testing.T) {
+	t.Parallel()
+	for _, st := range []string{store.TaskPublished, store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable} {
+		t.Run(st, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			o := sypStack(t, st)
+			o.Cfg.CheckCmd = "true"
+			o.Cfg.PublishStacked = true
+			// Publishing needs each task's verdict.
+			for _, id := range []string{"g1/a", "g1/b"} {
+				if _, err := o.Store.AppendEvent(ctx, "task-verdict", "", id, map[string]any{"verdict": prompt.VerifierOutput{Verdict: "pass", Summary: "fine"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := o.Store.GetBranch(ctx, "g1/b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := Sync(ctx, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := o.Store.GetBranch(ctx, "g1/b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.HeadSHA == before.HeadSHA || after.PublishedSHA == before.PublishedSHA ||
+				len(res.Republished) != 1 || res.Republished[0].TaskID != "g1/b" || res.Republished[0].SHA != after.PublishedSHA {
+				t.Errorf("g1/b head %s, published %s, was %s; want it restacked and re-published; result %+v", after.HeadSHA, after.PublishedSHA, before.HeadSHA, res)
+			}
+			if got := landAnyStatus(t, o, "g1/b"); got != store.TaskPublished {
+				t.Errorf("status = %s, want published", got)
 			}
 		})
 	}

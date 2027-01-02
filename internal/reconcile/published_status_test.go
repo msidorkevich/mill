@@ -8,6 +8,7 @@ import (
 	"github.com/msidorkevich/mill/internal/reconcile"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
+	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
 // sypAs is st, or status when st is published.
@@ -89,7 +90,7 @@ func TestDecideTreatsCIGreenAndCIRedAsPublishedStatus(t *testing.T) {
 		if got := kinds(base); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: published: Decide = %v, want %v", c.name, got, c.want)
 		}
-		for _, st := range []string{store.TaskCIGreen, store.TaskCIRed} {
+		for _, st := range []string{store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable} {
 			if got, want := reconcile.Decide(sypSnap(c.s, st)), sypActions(base, st); !reflect.DeepEqual(got, want) {
 				t.Errorf("%s: %s: Decide =\n%+v\nwant\n%+v", c.name, st, got, want)
 			}
@@ -99,7 +100,7 @@ func TestDecideTreatsCIGreenAndCIRedAsPublishedStatus(t *testing.T) {
 
 func TestRecheckProceedsWhenPublishedStatusGotCIResult(t *testing.T) {
 	t.Parallel()
-	for _, st := range []string{store.TaskCIGreen, store.TaskCIRed} {
+	for _, st := range []string{store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable} {
 		t.Run(st, func(t *testing.T) {
 			t.Parallel()
 			f := newStack(t)
@@ -115,7 +116,7 @@ func TestRecheckProceedsWhenPublishedStatusGotCIResult(t *testing.T) {
 
 func TestRecheckProceedsWhenParentPublishedStatusGotCIResult(t *testing.T) {
 	t.Parallel()
-	for _, st := range []string{store.TaskCIGreen, store.TaskCIRed} {
+	for _, st := range []string{store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable} {
 		t.Run(st, func(t *testing.T) {
 			t.Parallel()
 			f := newStack(t)
@@ -133,7 +134,7 @@ func TestRecheckProceedsWhenParentPublishedStatusGotCIResult(t *testing.T) {
 
 func TestPassLandsParentAndRestacksChildOfCIGreenAndCIRed(t *testing.T) {
 	t.Parallel()
-	for _, st := range []string{store.TaskCIGreen, store.TaskCIRed} {
+	for _, st := range []string{store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable} {
 		t.Run(st, func(t *testing.T) {
 			t.Parallel()
 			f, r := mergedParent(t)
@@ -143,6 +144,50 @@ func TestPassLandsParentAndRestacksChildOfCIGreenAndCIRed(t *testing.T) {
 				t.Fatal(err)
 			}
 			if want := []string{"land " + f.a.TaskID, "restack " + f.b.TaskID}; !reflect.DeepEqual(r.calls, want) {
+				t.Fatalf("executed %v, want %v", r.calls, want)
+			}
+		})
+	}
+}
+
+func TestRecheckProceedsWhenCIGreenTaskBecameMergeable(t *testing.T) {
+	t.Parallel()
+	f := newStack(t)
+	a := republishB(t, f)
+	storetest.SetStatus(t, f.d.Store, f.b.TaskID, store.TaskCIGreen)
+	a.Expect.Status = store.TaskCIGreen
+	v := recheck(t, f, a, func() { storetest.SetStatus(t, f.d.Store, f.b.TaskID, store.TaskMergeable) })
+	if v != reconcile.Proceed {
+		t.Fatalf("verdict = %+v, want Proceed", v)
+	}
+}
+
+func TestPassLandsMergedTaskWithoutGoalInEveryPublishedStatus(t *testing.T) {
+	t.Parallel()
+	for _, st := range []string{store.TaskPublished, store.TaskCIGreen, store.TaskCIRed, store.TaskMergeable} {
+		t.Run(st, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newStack(t)
+			if err := f.d.Store.CreateTask(ctx, taskspec.Spec{ID: "loose", Title: "Loose", Kind: "implement", Spec: "write", Acceptance: []string{"ok"}, Size: "S"}); err != nil {
+				t.Fatal(err)
+			}
+			// Its published commit is merged into the remote base.
+			base := git(t, f.root, "rev-parse", "HEAD")
+			head := commit(t, f.root, "loose.txt")
+			git(t, f.root, "push", "-q", "origin", "main")
+			git(t, f.root, "fetch", "-q", "origin")
+			br := store.Branch{TaskID: "loose", Name: "mill/t/loose", Base: "main", BaseSHA: base, StartSHA: base,
+				HeadSHA: head, GateSHA: head, PublishedRef: "review/loose", PublishedSHA: head}
+			if err := f.d.Store.SaveBranch(ctx, br); err != nil {
+				t.Fatal(err)
+			}
+			storetest.SetStatus(t, f.d.Store, "loose", st)
+			r := &recorder{t: t, st: f.d.Store}
+			if _, err := reconcile.Run(ctx, f.d, r); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"land loose"}; !reflect.DeepEqual(r.calls, want) {
 				t.Fatalf("executed %v, want %v", r.calls, want)
 			}
 		})
