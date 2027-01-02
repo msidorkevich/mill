@@ -133,8 +133,8 @@ func TestPublishAfterLandingBuildsDependentOnTheNewBaseAndKeeperMarksItReady(t *
 
 	// Green, draft and mergeable: the keeper marks the PR ready.
 	palKeepUntil(t, root, palTask+" to be marked ready", func() bool { return palMarkedReady(t, s) > 0 })
-	if st, reason := statusOf(t, s, palTask); st != store.TaskCIGreen {
-		t.Errorf("%s = %s %q, want ci-green", palTask, st, reason)
+	if st, reason := statusOf(t, s, palTask); st != store.TaskMergeable {
+		t.Errorf("%s = %s %q, want mergeable", palTask, st, reason)
 	}
 	if n := palMarkedReady(t, s); n != 1 {
 		t.Errorf("%s has %d marked-ready events, want 1", palTask, n)

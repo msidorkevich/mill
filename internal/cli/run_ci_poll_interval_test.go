@@ -240,8 +240,8 @@ func TestRunCIPollMarksGreenPRReadyWhileCombinedCheckIsBlocked(t *testing.T) {
 	if n := ciPollEventCount(t, e.s, "g2/a"); n != 2 {
 		t.Errorf("g2/a has %d CI events, want pending and success recorded", n)
 	}
-	if st, _ := statusOf(t, e.s, "g2/a"); st != store.TaskCIGreen {
-		t.Errorf("g2/a = %s after CI turned green, want %s", st, store.TaskCIGreen)
+	if st, _ := statusOf(t, e.s, "g2/a"); st != store.TaskMergeable {
+		t.Errorf("g2/a = %s after CI turned green, want %s", st, store.TaskMergeable)
 	}
 	if n := runCIPollMarkedReady(t, e.s, "g2/a"); n != 1 {
 		t.Fatalf("g2/a marked ready %d times while the combined check is blocked, want 1\nstdout: %s\nstderr: %s",

@@ -196,6 +196,9 @@ func TestCIPassMarksGreenPRReadyDuringCombinedCheck(t *testing.T) {
 		t.Fatalf("%d marked-ready events, hooks %+v, busy %+v; want it marked ready once during the combined check\n%s",
 			n, res.ReadyHooks, res.Busy, e.out)
 	}
+	if tk := ciFixStatus(t, e); tk.Status != store.TaskMergeable {
+		t.Fatalf("status = %s, want mergeable\n%s", tk.Status, e.out)
+	}
 	claims, err := e.o.Store.ClaimedTasks(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -57,7 +57,7 @@ func TestRunExitsZeroWhenBlockedGoalLandsLater(t *testing.T) {
 	}
 	testenv.EventuallyUntil(t, "the run publishes the retried task", func() bool {
 		st := blockedUpTask(t, s, "g2/a")
-		return st == store.TaskPublished || st == store.TaskCIGreen
+		return st == store.TaskPublished || st == store.TaskCIGreen || st == store.TaskMergeable
 	}, end)
 	mergeReview(t, forge(t, bare), "g2/a")
 	r := testenv.Receive(t, "the run's end after its goal landed", done)

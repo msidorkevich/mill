@@ -51,9 +51,15 @@ func karStatusEvents(t *testing.T, e *env) int {
 
 func TestRecordedCIResultSetsStatusWithoutRunningTheHook(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct{ state, want string }{
-		{"success", store.TaskCIGreen},
-		{"failure", store.TaskCIRed},
+	for _, c := range []struct {
+		state, want string
+		// final is the task's status after the pass, statuses how many statuses the pass set:
+		// the green task is marked ready in the same pass.
+		final    string
+		statuses int
+	}{
+		{"success", store.TaskCIGreen, store.TaskMergeable, 2},
+		{"failure", store.TaskCIRed, store.TaskCIRed, 1},
 	} {
 		t.Run(c.state, func(t *testing.T) {
 			t.Parallel()
@@ -63,7 +69,7 @@ func TestRecordedCIResultSetsStatusWithoutRunningTheHook(t *testing.T) {
 			before := karStatusEvents(t, e.env)
 
 			res := e.pass(t)
-			karWantStatus(t, e.env, taskID, c.want)
+			karWantStatus(t, e.env, taskID, c.final)
 			if q := e.ciFixQueried(t); len(q) != 0 || len(res.CI) != 0 {
 				t.Errorf("hook ran for %v, CI changes = %+v; want the task not due", q, res.CI)
 			}
@@ -71,15 +77,15 @@ func TestRecordedCIResultSetsStatusWithoutRunningTheHook(t *testing.T) {
 			if strings.Count(e.out.String(), line) != 1 {
 				t.Errorf("output lacks one %q:\n%s", line, e.out)
 			}
-			if n := karStatusEvents(t, e.env); n != before+1 {
-				t.Errorf("task-status events = %d, want %d", n, before+1)
+			if n := karStatusEvents(t, e.env); n != before+c.statuses {
+				t.Errorf("task-status events = %d, want %d", n, before+c.statuses)
 			}
 
 			e.out.Reset()
 			e.pass(t)
-			karWantStatus(t, e.env, taskID, c.want)
-			if n := karStatusEvents(t, e.env); n != before+1 {
-				t.Errorf("task-status events after a second pass = %d, want %d", n, before+1)
+			karWantStatus(t, e.env, taskID, c.final)
+			if n := karStatusEvents(t, e.env); n != before+c.statuses {
+				t.Errorf("task-status events after a second pass = %d, want %d", n, before+c.statuses)
 			}
 			if strings.Contains(e.out.String(), "recorded earlier") {
 				t.Errorf("a second pass reported a change:\n%s", e.out)

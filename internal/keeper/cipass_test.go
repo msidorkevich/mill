@@ -72,8 +72,8 @@ func TestCIPassRecordsGreenStatusAndMarksReady(t *testing.T) {
 	if len(res.CI) != 1 || res.CI[0].TaskID != taskID || res.CI[0].State != "success" || res.CI[0].SHA != pub {
 		t.Fatalf("CI changes = %+v; want success at %s\n%s", res.CI, pub, e.out)
 	}
-	if tk := ciFixStatus(t, e); tk.Status != store.TaskCIGreen {
-		t.Fatalf("status = %s, want ci-green\n%s", tk.Status, e.out)
+	if tk := ciFixStatus(t, e); tk.Status != store.TaskMergeable {
+		t.Fatalf("status = %s, want mergeable\n%s", tk.Status, e.out)
 	}
 	if len(res.ReadyHooks) != 1 || !res.ReadyHooks[0].OK || res.ReadyHooks[0].HeadSHA != pub {
 		t.Fatalf("ready hooks = %+v; want one at %s\n%s", res.ReadyHooks, pub, e.out)

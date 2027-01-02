@@ -197,8 +197,8 @@ func TestQueuedCIFixRunWorkSkipsTaskWhoseCITurnedGreen(t *testing.T) {
 	if !strings.Contains(e.out.String(), taskID+": queued CI fixer not run: CI is no longer red") {
 		t.Fatalf("output does not say why the work did nothing:\n%s", e.out)
 	}
-	if tk := ciFixStatus(t, e); tk.Status != store.TaskCIGreen || tk.SentBack {
-		t.Fatalf("task = %s sent back %v; want ci-green", tk.Status, tk.SentBack)
+	if tk := ciFixStatus(t, e); tk.Status != store.TaskMergeable || tk.SentBack {
+		t.Fatalf("task = %s sent back %v; want mergeable", tk.Status, tk.SentBack)
 	}
 	if evs := fixNothingEvents(t, e, CIFixStartedEvent); len(evs) != 0 {
 		t.Fatalf("ci-fix-started events = %v; want none", evs)

@@ -54,8 +54,8 @@ func TestCIRerunResultGreenRecordsFlakyAndDraftsFixGoal(t *testing.T) {
 	if fixes != 1 {
 		t.Fatalf("goals = %+v; want one flaky-fix goal for TestFlaky", goals)
 	}
-	if st := ciFixStatus(t, e.ciFixEnv); st.Status != store.TaskCIGreen {
-		t.Fatalf("status = %s, want %s", st.Status, store.TaskCIGreen)
+	if st := ciFixStatus(t, e.ciFixEnv); st.Status != store.TaskMergeable {
+		t.Fatalf("status = %s, want %s", st.Status, store.TaskMergeable)
 	}
 
 	// Later passes record and propose nothing more.

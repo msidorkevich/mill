@@ -34,12 +34,14 @@ type ReadyHook struct {
 // readyForReview sends the status hook the ready event (hook.EventReady) for every published
 // task whose dependencies have all landed (its PR targets the base branch), whose published
 // commit has the tree of its current head and whose CI is green at that commit, and which has
-// no marked-ready event for that commit. A task with an unlanded dependency is never marked
-// ready, so its PR stays a draft. A hook that fails is reported and sent again by the next pass.
-// A green task whose published tree differs from its head's is re-published instead, so that its
-// PR does not stay a draft at a commit that is not its head; a re-publish that fails is reported
-// and tried again by the next pass. Every other skip of a green task is logged with its reason
-// once per published commit.
+// no marked-ready event for that commit. A task marked ready becomes mergeable. A ci-green task
+// that has such an event already becomes mergeable without another ready event. A task with an
+// unlanded dependency is never marked ready, so its PR stays a draft. A hook that fails is
+// reported and sent again by the next pass.
+// A ci-green or mergeable task whose published tree differs from its head's is re-published
+// instead, so that its PR does not stay at a commit that is not its head; a re-publish that
+// fails is reported and tried again by the next pass. Every other skip of a ci-green or
+// mergeable task is logged with its reason once per published commit.
 func (k *keeper) readyForReview(ctx context.Context) error {
 	if k.Cfg.Status == "" {
 		return nil
@@ -65,6 +67,17 @@ func (k *keeper) readyForReview(ctx context.Context) error {
 		}
 		if rc.skip != "" {
 			k.logReadySkip(ts.ID, rc.published, rc.skip)
+		}
+		if rc.marked {
+			// No claim is needed: the store checks the status and the published head itself.
+			changed, err := k.Store.MarkReady(ctx, ts.ID, rc.published)
+			if err != nil {
+				return fmt.Errorf("make %s mergeable, which was marked ready at %s: %w; the next pass will retry it", ts.ID, rc.published, err)
+			}
+			if changed {
+				k.claims().Logf("%s: mergeable: already marked ready for review at %s", ts.ID, strx.Short(rc.published))
+			}
+			continue
 		}
 		if rc.head == "" && (!rc.republish || k.ciOnly) {
 			continue
@@ -228,12 +241,15 @@ func (k *keeper) noChangeFix(ctx context.Context, id string) (bool, error) {
 type readyState struct {
 	// head is the published commit to mark ready; "" when there is none.
 	head string
-	// republish is set when the task is to be re-published: it is green, its PR targets the
-	// base, every dependency landed and its published tree differs from its head's.
+	// republish is set when the task is to be re-published: it is ci-green or mergeable, its PR
+	// targets the base, every dependency landed and its published tree differs from its head's.
 	republish bool
+	// marked is set when the task is still ci-green but has a marked-ready event for its
+	// published commit: it becomes mergeable without another ready event.
+	marked bool
 	// published and headSHA are the task's published commit and head.
 	published, headSHA string
-	// skip is why a green task is neither marked ready nor re-published; "" otherwise.
+	// skip is why a ci-green or mergeable task is left as it is; "" otherwise.
 	skip string
 	// wait is what the task waits on when it waits for a combined check or for the re-gate of
 	// its head; zero otherwise. skip is its Text then.
@@ -241,13 +257,14 @@ type readyState struct {
 }
 
 // readyCheck reads what readyForReview does with task id: mark its published commit ready,
-// re-publish it, or nothing, with the reason when the task is green.
+// re-publish it, make it mergeable when that commit was marked ready before, or nothing, with the
+// reason when the task is ci-green or mergeable.
 func (k *keeper) readyCheck(ctx context.Context, id string) (readyState, error) {
 	t, err := k.Store.GetTask(ctx, id)
 	if err != nil {
 		return readyState{}, fmt.Errorf("load %s to check whether it is ready for review: %w", id, err)
 	}
-	if t.Status != store.TaskCIGreen {
+	if t.Status != store.TaskCIGreen && t.Status != store.TaskMergeable {
 		return readyState{}, nil
 	}
 	br, err := k.Store.GetBranch(ctx, id)
@@ -341,7 +358,11 @@ func (k *keeper) readyCheck(ctx context.Context, id string) (readyState, error) 
 			return readyState{}, fmt.Errorf("%s: corrupt %s event %d: %w; check the mill database", id, MarkedReadyEvent, ev.Seq, err)
 		}
 		if d.Head == br.PublishedSHA {
-			rs.skip = "already marked ready"
+			if t.Status == store.TaskCIGreen {
+				rs.marked = true
+			} else {
+				rs.skip = "already marked ready"
+			}
 			return rs, nil
 		}
 	}
@@ -482,9 +503,10 @@ func (k *keeper) changedFromBase(ctx context.Context, base, head string) ([]stri
 }
 
 // readySend runs the status hook with the ready event for the claimed task id at its published
-// commit head, records the marked-ready event when it succeeded and reports it. A task whose
-// published commit is no longer head (re-published since its green CI status was read) is not
-// marked ready: the next pass checks it at its new commit.
+// commit head, makes the task mergeable and records the marked-ready event (store.MarkReady) when
+// it succeeded and reports it. A task whose published commit is no longer head (re-published
+// since its green CI status was read) is not marked ready: the next pass checks it at its new
+// commit.
 func (k *keeper) readySend(ctx context.Context, id, head string) error {
 	if err := k.claims().Activity(ctx, id, "mark ready for review"); err != nil {
 		return err
@@ -543,7 +565,7 @@ func (k *keeper) readyHook(ctx context.Context, id, head string) error {
 		}
 		fail(reason)
 	default:
-		if _, err := k.Store.AppendEvent(ctx, MarkedReadyEvent, goalID, id, map[string]string{"head": doc.HeadSHA}); err != nil {
+		if _, err := k.Store.MarkReady(ctx, id, doc.HeadSHA); err != nil {
 			return fmt.Errorf("record that %s was marked ready at %s: %w", id, doc.HeadSHA, err)
 		}
 		rh.OK = true
