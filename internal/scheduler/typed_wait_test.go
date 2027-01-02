@@ -91,30 +91,6 @@ func TestSchedulerRecordsTypedWaitForSharedOwnsAndInFlightLimit(t *testing.T) {
 	}
 }
 
-func TestSchedulerRecordsTypedWaitForCIFix(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s, g := newGoal(t, task{id: "k"}, task{id: "a"}, task{id: "b"})
-	k, a, b := store.TaskID(g, "k"), store.TaskID(g, "a"), store.TaskID(g, "b")
-	for _, st := range []string{store.TaskRunning, store.TaskVerified} {
-		if err := s.SetTaskStatus(ctx, k, st, "", ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f := newFake(s, a)
-	kw := newFakeCommand(s)
-	kw.release <- nil
-	lim := &liveCfgLimits{parallel: 1} // Run polls while it is full
-	sch := &Scheduler{Store: s, MaxParallel: 1, Limits: lim.get, RunTask: f.run, Sleep: pollSleep}
-	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, Commands: kw})
-	f.waitStartUntil(t, ended)
-	kwQueue(t, s, store.CommandCIFix, k)
-	stwAwait(t, s, b, store.Wait{Kind: store.WaitTask, Tasks: []string{k}, For: store.WaitForCIFix},
-		"waiting: CI fix of "+k+" takes the next agent slot", ended)
-	f.release[a] <- store.TaskVerified
-	waitAll(t, ch)
-}
-
 func TestSchedulerRecordsTypedWaitForARedoneDependency(t *testing.T) {
 	t.Parallel()
 	r := prwStart(t)

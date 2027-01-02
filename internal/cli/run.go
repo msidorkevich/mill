@@ -1971,13 +1971,7 @@ func isGateKind(k string) bool { return k == store.CommandGate }
 // ClaimKinds takes the next queued item of f's kinds (scheduler.KindClaimer); pending leaves
 // it unstarted.
 func (w *runCommand) ClaimKinds(ctx context.Context, f store.ClaimFilter, pending bool) (store.Command, bool, error) {
-	// With room in flight (retry-held is offered then) a ci-fix is claimed even when no agent
-	// slot is free: the scheduler records that it waits for one, which mill needs shows.
-	kinds := f.Kinds
-	if slices.Contains(kinds, store.CommandRetryHeld) && !slices.Contains(kinds, store.CommandCIFix) {
-		kinds = append(slices.Clone(kinds), store.CommandCIFix)
-	}
-	f = w.filter(kinds)
+	f = w.filter(f.Kinds)
 	if pending {
 		return w.s.ClaimCommandPending(ctx, w.claimer, w.now(), f)
 	}

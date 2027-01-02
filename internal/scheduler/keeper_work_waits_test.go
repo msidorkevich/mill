@@ -2,14 +2,11 @@ package scheduler
 
 import (
 	"context"
-	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -89,71 +86,35 @@ func kwwStarted(t *testing.T, s *store.Store, w store.Command, at time.Time) {
 	}
 }
 
-// kwwVerify sets task id running and then verified.
-func kwwVerify(t *testing.T, s *store.Store, id string) {
-	t.Helper()
-	for _, st := range []string{store.TaskRunning, store.TaskVerified} {
-		if err := s.SetTaskStatus(context.Background(), id, st, "", ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func TestSchedulerCommandWaitingNoteNamesTheSlotHoldersAndStartTimeCountsFromItsStart(t *testing.T) {
+func TestSchedulerCommandWaitingNoteNamesTheGateSlotsAndStartTimeCountsFromItsStart(t *testing.T) {
 	t.Parallel()
-	s, g := newGoal(t, task{id: "k"}, task{id: "k2"}, task{id: "a"})
-	k, k2, a := store.TaskID(g, "k"), store.TaskID(g, "k2"), store.TaskID(g, "a")
-	kwwVerify(t, s, k)
-	kwwVerify(t, s, k2)
-	f := newFake(s, a)
+	s, g, _, id := kwGoal(t, store.CommandGate, task{id: "h"})
+	h := store.TaskID(g, "h")
+	rels := exqHoldGateSlots(t, s, 1)
+	f := newFake(s, h) // h keeps the run going while the gate command waits
 	kw := newTrackingCommand(s)
-	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 3, RunTask: f.run, Sleep: pollSleep}
-	ch := make(chan runAllResult, 1)
-	runEnded := make(chan struct{})
-	ended := testenv.End{What: "Scheduler.Run returned", C: runEnded}
-	go func() {
-		r, err := sch.Run(context.Background(), RunOptions{Goal: g, Commands: kw})
-		ch <- runAllResult{r, err}
-		close(runEnded)
-	}()
-	if got := f.waitStartUntil(t, ended); got != a {
-		t.Fatalf("started %s, want %s", got, a)
+	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 3, MaxParallelGates: 1, RunTask: f.run, Sleep: pollSleep}
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Goal: g, Commands: kw})
+	kwwAwaitNote(t, s, id, "waiting for a gate slot: all 1 are held", ended)
+
+	startAt := kwAt.Add(time.Hour)
+	kw.setNow(startAt)
+	if err := rels[0](); err != nil {
+		t.Fatal(err)
 	}
-
-	// a holds the only agent slot: both ci-fix items are claimed and wait, naming a.
-	first := kwQueue(t, s, store.CommandCIFix, k)
-	kwwAwaitNote(t, s, first, "waiting for an agent slot: held by "+a, ended)
-	second := kwQueue(t, s, store.CommandCIFix, k2)
-	kwwAwaitNote(t, s, second, "waiting for an agent slot: held by "+a, ended)
-
-	// a ends: the first item takes its slot and starts by the clock of that moment.
-	firstAt := kwAt.Add(time.Hour)
-	kw.setNow(firstAt)
-	f.release[a] <- store.TaskVerified
-	if got := kw.swsWaitStart(t, ended); got.ID != first {
-		t.Fatalf("started keeper work %d, want %d", got.ID, first)
+	if got := kw.swsWaitStart(t, ended); got.ID != id {
+		t.Fatalf("started keeper work %d, want %d", got.ID, id)
 	}
-	kwwStarted(t, s, store.Command{ID: first}, firstAt)
-	// The second item now waits on the first one.
-	kwwAwaitNote(t, s, second, "waiting for an agent slot: held by keeper ci-fix on "+k, ended)
-
-	secondAt := kwAt.Add(2 * time.Hour)
-	kw.setNow(secondAt)
+	kwwStarted(t, s, store.Command{ID: id}, startAt)
 	kw.release <- nil
-	if got := kw.swsWaitStart(t, ended); got.ID != second {
-		t.Fatalf("started keeper work %d, want %d", got.ID, second)
-	}
-	kwwStarted(t, s, store.Command{ID: second}, secondAt)
-	kw.release <- nil
+	f.release[h] <- store.TaskVerified
 	waitAll(t, ch)
-	for _, id := range []int64{first, second} {
-		if got := kwItem(t, s, id); got.State != store.CommandDone {
-			t.Fatalf("keeper work %d = %s, want done", id, got.State)
-		}
+	if got := kwItem(t, s, id); got.State != store.CommandDone {
+		t.Fatalf("keeper work = %s, want done", got.State)
 	}
 }
 
-func TestSchedulerCommandWithAFreeSlotStartsAtOnceWithoutAWaitingNote(t *testing.T) {
+func TestSchedulerCommandWithRoomStartsAtOnceWithoutAWaitingNote(t *testing.T) {
 	t.Parallel()
 	s, g, _, id := kwGoal(t, store.CommandCIFix)
 	kw := newTrackingCommand(s)
@@ -169,112 +130,10 @@ func TestSchedulerCommandWithAFreeSlotStartsAtOnceWithoutAWaitingNote(t *testing
 	kwwStarted(t, s, store.Command{ID: id}, startAt)
 	kw.release <- nil
 	waitAll(t, ch)
-	if strings.Contains(logs.String(), "waits for a free agent slot") {
-		t.Fatalf("the item waited for a slot that was free; log:\n%s", logs.String())
+	if strings.Contains(logs.String(), " waits for ") {
+		t.Fatalf("the item waited though there was room; log:\n%s", logs.String())
 	}
 	if got := kwItem(t, s, id); got.State != store.CommandDone {
 		t.Fatalf("keeper work = %s, want done", got.State)
-	}
-}
-
-// kwwHeldRunner runs a goal of tasks a, b and c with MaxParallel 2 and MaxInFlight 2: a's run
-// ends with outcome aOut or, when aOut is nil, rate limited, while b runs until released. The
-// scheduler looks up c's runner (NextRunner) only once a's end holds a runner; a ci-fix item
-// queued on k after that waits with note want, never starts and ends queued with the run.
-func kwwHeldRunner(t *testing.T, aOut *pipeline.Outcome, want string) runAllResult {
-	t.Helper()
-	s, g := newGoal(t, task{id: "k"}, task{id: "a"}, task{id: "b"}, task{id: "c"})
-	k, a, b := store.TaskID(g, "k"), store.TaskID(g, "a"), store.TaskID(g, "b")
-	kwwVerify(t, s, k)
-	f := newFake(s, b)
-	if aOut == nil {
-		f.limits[a] = time.Time{}
-	}
-	// a reports its start and then ends only once the test has received b's start too: an
-	// auth-expired end stops Run from starting more tasks, so if it came first, b would never
-	// start.
-	aMayEnd := make(chan struct{})
-	awaitAMayEnd := func(ctx context.Context) error {
-		select {
-		case <-aMayEnd:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	run := func(ctx context.Context, id string) (pipeline.Outcome, error) {
-		if id != a {
-			return f.run(ctx, id)
-		}
-		if aOut != nil {
-			f.started <- id
-			if err := awaitAMayEnd(ctx); err != nil {
-				return pipeline.Outcome{}, err
-			}
-			return *aOut, nil
-		}
-		// The fake records the rate-limited end of a in the store, but Run sees it only once
-		// b's start is proven.
-		out, err := f.run(ctx, id)
-		if werr := awaitAMayEnd(ctx); werr != nil {
-			return pipeline.Outcome{}, werr
-		}
-		return out, err
-	}
-	held := make(chan struct{})
-	var once sync.Once
-	next := func(ctx context.Context, id string) (string, error) {
-		once.Do(func() { close(held) })
-		return "fake", nil
-	}
-	kw := newTrackingCommand(s)
-	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 2, RunTask: run, NextRunner: next, Sleep: pollSleep}
-	// A failed wait ends the test with a still waiting for aMayEnd: cancel Run then.
-	runCtx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	ch := make(chan runAllResult, 1)
-	runEnded := make(chan struct{})
-	ended := testenv.End{What: "Scheduler.Run returned", C: runEnded}
-	go func() {
-		r, err := sch.Run(runCtx, RunOptions{Goal: g, Commands: kw})
-		ch <- runAllResult{r, err}
-		close(runEnded)
-	}()
-	got := []string{f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)}
-	if !slices.Contains(got, a) || !slices.Contains(got, b) {
-		t.Fatalf("started %v, want %s and %s", got, a, b)
-	}
-	close(aMayEnd)
-	testenv.ReceiveUntil(t, "a's end to hold a runner", held, ended)
-
-	id := kwQueue(t, s, store.CommandCIFix, k)
-	kwwAwaitNote(t, s, id, want, ended)
-	f.release[b] <- store.TaskVerified
-	r := testenv.ReceiveUntil(t, "the end of Run", ch, ended)
-	select {
-	case w := <-kw.started:
-		t.Fatalf("keeper work %d ran while its runner was held", w.ID)
-	default:
-	}
-	if w, ok := kwwActive(t, s, id); !ok || w.State != store.CommandQueued || w.Waiting != "" {
-		t.Fatalf("keeper work = %+v after the run, want queued with no waiting note", w)
-	}
-	return r
-}
-
-func TestSchedulerCommandWaitingNoteNamesARateLimitedRunner(t *testing.T) {
-	t.Parallel()
-	r := kwwHeldRunner(t, nil, "waiting for an agent slot: every runner rate limited")
-	if r.err != nil {
-		t.Fatalf("Run: %v", r.err)
-	}
-}
-
-func TestSchedulerCommandWaitingNoteNamesALoggedOutRunner(t *testing.T) {
-	t.Parallel()
-	r := kwwHeldRunner(t, &pipeline.Outcome{AuthExpired: true, AuthRunner: "fake"}, "waiting for an agent slot: runner fake logged out")
-	var ae *AuthError
-	if !errors.As(r.err, &ae) {
-		t.Fatalf("Run = %v, want an AuthError", r.err)
 	}
 }

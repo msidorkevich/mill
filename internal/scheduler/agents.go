@@ -32,6 +32,8 @@ func (s *AgentSlots) Free() bool {
 type agentStart struct {
 	cmd store.Command
 	job agentcmd.Job
+	// done is set when its task was done before this work on it (see doneWork).
+	done bool
 }
 
 // startAgents is the executor of agent commands. Each poll it starts every queued one it can,
@@ -41,6 +43,7 @@ type agentStart struct {
 // a command back is recorded as its note. Commands of dropped and landed tasks are skipped.
 func (s *Scheduler) startAgents(ctx, bg context.Context, st *runState) error {
 	st.agentsWaiting = false
+	st.runnerHeld = map[string]bool{}
 	cmds, err := s.Store.CommandQueue(bg)
 	if err != nil {
 		return fmt.Errorf("read the queued agent commands: %w; check that the mill database is readable", err)
@@ -78,7 +81,11 @@ func (s *Scheduler) startAgents(ctx, bg context.Context, st *runState) error {
 			continue
 		}
 		_, running := st.running[c.TaskID]
-		note := st.runnerHoldNote(job.Runner, running)
+		note := ""
+		if !st.meetLimit {
+			note = st.runnerHoldNote(job.Runner, running)
+			st.runnerHeld[c.TaskID] = note != ""
+		}
 		if note == "" && job.Check != nil {
 			wait, err := job.Check(ctx)
 			if ctx.Err() != nil {
@@ -107,7 +114,11 @@ func (s *Scheduler) startAgents(ctx, bg context.Context, st *runState) error {
 			}
 			continue
 		}
-		ready = append(ready, agentStart{cmd: c, job: job})
+		done, err := s.doneWork(bg, st, c.TaskID)
+		if err != nil {
+			return err
+		}
+		ready = append(ready, agentStart{cmd: c, job: job, done: done})
 	}
 	if ready, err = s.claimAgents(ctx, bg, st, ready); err != nil {
 		return err
@@ -126,17 +137,22 @@ func (s *Scheduler) startAgents(ctx, bg context.Context, st *runState) error {
 }
 
 // claimAgents claims and starts commands of ready, in the order of the store's claim, while
-// there are agent slots and room in flight, and returns those left queued.
+// there are agent slots and room in flight, and returns those left queued. Attempts on
+// work that was done before (agentStart.done) go first: the fixer sets a published task running,
+// so by its status the store's claim cannot tell it from a new one.
 func (s *Scheduler) claimAgents(ctx, bg context.Context, st *runState, ready []agentStart) ([]agentStart, error) {
 	for {
 		room := st.inFlight() < s.maxInFlight()
-		var ids []int64
+		var ids, first []int64
 		for _, r := range ready {
 			if room || st.countsInFlight(r.cmd.TaskID) {
 				ids = append(ids, r.cmd.ID)
+				if r.done {
+					first = append(first, r.cmd.ID)
+				}
 			}
 		}
-		if len(ids) == 0 || st.ciFixTakesSlot(s.maxInFlight()) || !st.slots.tryTake() {
+		if len(ids) == 0 || !st.slots.tryTake() {
 			return ready, nil
 		}
 		if ctx.Err() != nil {
@@ -144,8 +160,19 @@ func (s *Scheduler) claimAgents(ctx, bg context.Context, st *runState, ready []a
 			st.slots.untake()
 			return ready, nil
 		}
-		cmd, ok, err := s.Store.ClaimCommandPending(bg, st.agentClaimer, s.now(),
-			store.ClaimFilter{Kinds: []string{store.CommandAgent}, IDs: ids})
+		var cmd store.Command
+		var ok bool
+		var err error
+		for _, ids := range [][]int64{first, ids} {
+			if len(ids) == 0 {
+				continue
+			}
+			cmd, ok, err = s.Store.ClaimCommandPending(bg, st.agentClaimer, s.now(),
+				store.ClaimFilter{Kinds: []string{store.CommandAgent}, IDs: ids})
+			if err != nil || ok {
+				break
+			}
+		}
 		if err != nil || !ok {
 			st.slots.untake()
 			if err != nil {
@@ -185,12 +212,13 @@ func (s *Scheduler) startAgent(ctx, bg context.Context, st *runState, cmd store.
 	go func() {
 		err := st.desk.Execute(ctx, agentcmd.Deps{Store: s.Store, Now: s.now}, cmd)
 		release()
-		if st.desk.Paused(runner) {
-			// Before the slot is free, so no ci-fix command takes it for an agent.
+		paused := st.desk.Paused(runner)
+		if paused {
+			// Before the slot is free, so the run starts no task or move in its place.
 			st.paused.Store(runner, true)
 		}
 		st.slots.release()
-		st.done <- finished{agent: &cmd, err: err}
+		st.done <- finished{agent: &cmd, agentRunner: runner, agentPaused: paused, err: err}
 	}()
 	return nil
 }
@@ -256,6 +284,25 @@ func (st *runState) countsInFlight(taskID string) bool {
 		}
 	}
 	return false
+}
+
+// doneWork reports whether taskID was done before the attempt it now has queued: a ci-fix or
+// retry-held command on it runs, or its branch is published, as it stays once its CI failure
+// sent the task back.
+func (s *Scheduler) doneWork(bg context.Context, st *runState, taskID string) (bool, error) {
+	for _, w := range st.keeper {
+		if w.TaskID == taskID && w.Kind != store.CommandGate {
+			return true, nil
+		}
+	}
+	br, err := s.Store.GetBranch(bg, taskID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("order the attempt of %s in the queue: read its branch: %w; check that the mill database is readable", taskID, err)
+	}
+	return br.PublishedSHA != "", nil
 }
 
 // runnerHoldNote says why no agent of the named runner ("" when unknown) may start: runners
