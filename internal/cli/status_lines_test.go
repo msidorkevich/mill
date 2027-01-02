@@ -229,3 +229,26 @@ g1/a  #2       implement  1m05s    1,234   ~$0.50  Bash go test ./...
 	storetest.SetStatus(t, s, "g1/a", store.TaskPending)
 	watch("all tasks: 1 pending, 1 blocked\n\nNeeds you (1)\ng1/b  blocked: the checks failed; resolve it, then run: mill task retry g1/b\n")
 }
+
+// The resolver of a move is queued and started before its attempt is recorded; until then
+// only the line of its command stands for the task.
+func TestWatchShowsMovePhaseBeforeTheAttemptOfAnAgentCommandIsRecorded(t *testing.T) {
+	t.Parallel()
+	phase := store.MovePhaseResolving([]string{"a.go"})
+	for name, queue := range map[string]func(t *testing.T, s *store.Store){
+		"queued":  func(t *testing.T, s *store.Store) { narQueueAgent(t, s, "g1/b", "resolver", 1, time.Now()) },
+		"running": func(t *testing.T, s *store.Store) { narAgent(t, s, "g1/b", "resolver", 1, time.Now()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := watchRepo(t)
+			s := openTestStore(t, root)
+			cslClaim(t, s, "g1/b", phase, "")
+			queue(t, s)
+			out := cslRender(t, project.PathsAt(root), s)
+			if l := wexLine(out, "g1/b  resolver #1  "+name+" "); !strings.HasSuffix(l, "  now: "+phase) {
+				t.Errorf("resolver row = %q, want it to end in the move phase:\n%s", l, out)
+			}
+		})
+	}
+}
