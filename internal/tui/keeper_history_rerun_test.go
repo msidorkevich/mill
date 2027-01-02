@@ -57,3 +57,16 @@ func TestKeeperHistoryKeepsCIRerunsWithDifferentReasonsOnSeparateLines(t *testin
 		t.Fatalf("history:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestKeeperHistoryShowsCancelledRunCIRerunWithItsOwnText(t *testing.T) {
+	t.Parallel()
+	snap := snapshot{KeeperActions: map[string][]store.KeeperAction{"g1": {
+		{At: khAt(21, 9), Kind: store.KeeperActionCIRerun, TaskID: "g1/a", PR: "https://x/pull/1205",
+			Detail: "0123456789abcdef", Checks: []string{"ci"}, Reason: store.CIRerunReasonCancelled},
+	}}}
+	got := keeperHistory(snap, "g1", khAt(22, 0))
+	want := []string{"Keeper", "  21:09 CI run cancelled (ci): re-running CI"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("history:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

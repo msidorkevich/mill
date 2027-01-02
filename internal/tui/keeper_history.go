@@ -141,6 +141,8 @@ func keeperActionText(kind string, actions []store.KeeperAction, latest map[stri
 			return "CI red on " + names + ", not reachable from this change: re-running CI"
 		case store.CIRerunReasonKnownFlaky:
 			return "CI red on " + names + ", known flaky: re-running CI"
+		case store.CIRerunReasonCancelled:
+			return "CI run cancelled (" + names + "): re-running CI"
 		case store.CIRerunReasonFixNothing:
 			return "re-running CI after the fixer found nothing"
 		}
