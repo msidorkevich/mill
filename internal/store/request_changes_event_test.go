@@ -24,7 +24,7 @@ func sbeSendBack(s *Store, data any) error {
 
 func TestRequestChangesWithEventSendsBackAndRecordsBothEvents(t *testing.T) {
 	t.Parallel()
-	for _, from := range []string{TaskPublished, TaskCIGreen, TaskCIRed} {
+	for _, from := range []string{TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable} {
 		t.Run(from, func(t *testing.T) {
 			t.Parallel()
 			s := sbeTask(t, from)

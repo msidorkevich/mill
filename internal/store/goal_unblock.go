@@ -8,7 +8,7 @@ import (
 
 // unblockGoalTx recomputes goal g inside tx after one of its tasks left blocked. A blocked goal
 // with no blocked task left becomes done when every task is verified, published, ci_green,
-// ci_red, landed or dropped, else approved, with an empty reason and a goal-status event. A goal
+// ci_red, mergeable, landed or dropped, else approved, with an empty reason and a goal-status event. A goal
 // that is not blocked, or that still has a blocked task, is left alone.
 func (s *Store) unblockGoalTx(ctx context.Context, tx *sql.Tx, g string) error {
 	if g == "" {
@@ -35,7 +35,7 @@ func (s *Store) unblockGoalTx(ctx context.Context, tx *sql.Tx, g string) error {
 		switch st {
 		case TaskBlocked:
 			return nil
-		case TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskLanded, TaskDropped:
+		case TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable, TaskLanded, TaskDropped:
 		default:
 			allDone = false
 		}

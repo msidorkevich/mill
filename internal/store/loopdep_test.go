@@ -68,7 +68,7 @@ func loopDepEvents(t *testing.T, s *Store, id string) []LoopDependencyAddedData 
 
 func TestAddLoopDependencyAddsEdgeReopensTaskAndRecordsEvent(t *testing.T) {
 	t.Parallel()
-	for _, depStatus := range []string{TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed} {
+	for _, depStatus := range []string{TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable} {
 		t.Run(depStatus, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()

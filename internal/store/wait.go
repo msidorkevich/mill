@@ -309,7 +309,7 @@ func decodeWait(id, raw string) (*Wait, error) {
 }
 
 // SetWait records what task id waits on (Task.Wait, and Task.WaitReason as its Text) while the
-// task is pending, published, ci-green or ci-red; a zero w clears it. It writes only when the
+// task is pending, published, ci-green, ci-red or mergeable; a zero w clears it. It writes only when the
 // value differs, appends no event and leaves updated_at alone, as the task itself does not
 // change. A task in another status is left as it is, without an error.
 func (s *Store) SetWait(ctx context.Context, id string, w Wait) error {
@@ -345,8 +345,8 @@ func (s *Store) SetWait(ctx context.Context, id string, w Wait) error {
 	}
 	// The status is checked again: the task may have started or landed since it was read.
 	if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET wait = ?
-		WHERE id = ? AND status IN (?, ?, ?, ?) AND wait <> ?`,
-		raw, id, TaskPending, TaskPublished, TaskCIGreen, TaskCIRed, raw); err != nil {
+		WHERE id = ? AND status IN (?, ?, ?, ?, ?) AND wait <> ?`,
+		raw, id, TaskPending, TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable, raw); err != nil {
 		return fmt.Errorf("set wait of task %s: %w; check that the mill database is writable and retry", id, err)
 	}
 	return nil

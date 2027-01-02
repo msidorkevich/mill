@@ -42,7 +42,7 @@ func (s *Store) DropTask(ctx context.Context, id, reason string) error {
 		}
 	case TaskRunning:
 		return fmt.Errorf("cannot drop %s: it is running; stop it first, then drop it", id)
-	case TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed:
+	case TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable:
 		return fmt.Errorf("cannot drop %s: it is %s; request changes on it or merge it instead", id, status)
 	case TaskLanded:
 		return fmt.Errorf("cannot drop %s: it has landed, so there is nothing to drop", id)
@@ -181,7 +181,7 @@ func (s *Store) DeleteDraftGoal(ctx context.Context, id string) error {
 // dropped (a task-dropped event each), the goal becomes dropped, and a goal-dropped event is
 // recorded. It returns the ids of the tasks it dropped. It refuses, and changes nothing, when
 // the goal is a draft or already closed, or when any task is verified, published, ci_green,
-// ci_red, running or failed: that work is unlanded and must be handled first.
+// ci_red, mergeable, running or failed: that work is unlanded and must be handled first.
 func (s *Store) DropGoal(ctx context.Context, id, reason string) (dropped []string, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -229,7 +229,7 @@ func (s *Store) DropGoal(ctx context.Context, id, reason string) (dropped []stri
 		case TaskFailed:
 			rows.Close()
 			return nil, fmt.Errorf("cannot drop goal %s: task %s failed; retry it and drop it if it ends blocked, then drop the goal", id, t.id)
-		case TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed:
+		case TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable:
 			rows.Close()
 			return nil, fmt.Errorf("cannot drop goal %s: task %s is %s and holds unlanded work; merge it or request changes on it first", id, t.id, t.status)
 		default:

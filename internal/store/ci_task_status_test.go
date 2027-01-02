@@ -54,6 +54,7 @@ func TestSetCIStatusFollowsTheResultAtThePublishedHead(t *testing.T) {
 		{TaskCIRed, "success", TaskCIGreen},
 		{TaskPublished, "failure", TaskCIRed},
 		{TaskCIGreen, "failure", TaskCIRed},
+		{TaskMergeable, "failure", TaskCIRed},
 	} {
 		t.Run(c.from+" "+c.state, func(t *testing.T) {
 			t.Parallel()
@@ -82,6 +83,11 @@ func TestSetCIStatusFollowsTheResultAtThePublishedHead(t *testing.T) {
 			scsUnchanged(t, s, scsHead, c.state) // the same result again
 		})
 	}
+}
+
+func TestSetCIStatusKeepsAMergeableTaskWhenCIPassesAtThePublishedHead(t *testing.T) {
+	t.Parallel()
+	scsUnchanged(t, scsTask(t, TaskMergeable), scsHead, "success")
 }
 
 func TestSetCIStatusIgnoresAResultForAnotherHead(t *testing.T) {

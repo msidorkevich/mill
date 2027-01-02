@@ -674,26 +674,34 @@ func TestMigrateFromV6AddsBranchPublishAndGateSHA(t *testing.T) {
 func TestDoneMeansVerifiedPublishedOrLanded(t *testing.T) {
 	t.Parallel()
 	for _, st := range TaskStatuses {
-		want := st == TaskVerified || st == TaskPublished || st == TaskCIGreen || st == TaskCIRed || st == TaskLanded
+		want := st == TaskVerified || st == TaskPublished || st == TaskCIGreen || st == TaskCIRed || st == TaskMergeable || st == TaskLanded
 		if Done(st) != want {
 			t.Errorf("Done(%q) = %v, want %v", st, !want, want)
 		}
 	}
 }
 
-func TestIsPublishedMeansPublishedCIGreenOrCIRed(t *testing.T) {
+func TestIsPublishedMeansPublishedCIGreenCIRedOrMergeable(t *testing.T) {
 	t.Parallel()
 	for _, st := range TaskStatuses {
-		want := st == "published" || st == "ci-green" || st == "ci-red"
+		want := st == "published" || st == "ci-green" || st == "ci-red" || st == "mergeable"
 		if IsPublished(st) != want {
 			t.Errorf("IsPublished(%q) = %v, want %v", st, !want, want)
 		}
 	}
 }
 
+func TestTaskStatusesListsMergeableAfterCIRed(t *testing.T) {
+	t.Parallel()
+	i := slices.Index(TaskStatuses, "ci-red")
+	if i < 0 || i+1 >= len(TaskStatuses) || TaskStatuses[i+1] != "mergeable" {
+		t.Errorf("TaskStatuses = %v, want mergeable directly after ci-red", TaskStatuses)
+	}
+}
+
 func TestSameStatusTreatsPublishedStatusesAsEqual(t *testing.T) {
 	t.Parallel()
-	published := []string{TaskPublished, TaskCIGreen, TaskCIRed}
+	published := []string{TaskPublished, TaskCIGreen, TaskCIRed, TaskMergeable}
 	for _, a := range TaskStatuses {
 		for _, b := range TaskStatuses {
 			want := a == b || slices.Contains(published, a) && slices.Contains(published, b)
