@@ -127,6 +127,15 @@ the number of busy loops for the full stress`) and still runs `go test` the same
 `BURNERS` to start the loops anyway: that skips both checks. When the load or the power state cannot be
 read, the run fails and asks for `BURNERS`, so a stress run never guesses.
 
+**The per-test hang limit.** A wait through `internal/testenv` (`Eventually`, `Receive`, their `Until`
+forms, `HangContext`, or `HangLimit` used as a timeout) fails after 3 minutes, measured from when the
+wait starts, or shortly before the test binary's deadline (`go test -timeout`) when that is nearer.
+`MILL_TEST_HANG_LIMIT` replaces the 3 minutes with a Go duration such as `10m`; `0` means no per-test
+limit, only the deadline, and an invalid value fails the tests that read it. Raise the limit on a slow
+host or during a heavily loaded `make stress` run, for example `MILL_TEST_HANG_LIMIT=10m make check`.
+A gate command sees the variable only when `env_allow` in `.mill/config.toml` lists it (see
+[CONFIG.md](CONFIG.md)).
+
 **Linux.** mill runs on Linux and macOS. The herdr wrapper and the tests also work under dash
 (Ubuntu's `/bin/sh`), which has no job control: the herdr host starts each worker's process group
 through the hidden `mill __pgrun` command instead of relying on the shell. CI runs `make ci` on

@@ -30,7 +30,8 @@ mill is a Go CLI (Go 1.27, module `github.com/msidorkevich/mill`). Requirements:
   - No assertion on elapsed time as an upper bound, no fixed limit a slow machine can exceed,
     and no `nothing happened within N ms` as proof. Fixed quiet windows are not allowed.
   - Wait for a state with `testenv.Eventually`, `testenv.Receive` or `testenv.HangContext`.
-    Their limit is the test binary's deadline and only ends a hung test.
+    Each wait fails after 3 minutes (`MILL_TEST_HANG_LIMIT` overrides it) or at the test binary's
+    deadline when that is nearer; the limit only ends a hung test.
   - End-aware forms: `testenv.EventuallyUntil`, `testenv.ReceiveUntil` and `testenv.SendUntil`
     take a `testenv.End{What, C}`, and fail at once when `C` is closed and the state still
     cannot happen. Use them for every wait whose producer can end.
