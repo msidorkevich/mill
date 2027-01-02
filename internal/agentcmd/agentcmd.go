@@ -1,5 +1,6 @@
 // Package agentcmd is the agent command: it queues one attempt of a task's agent and runs it in
-// the process that waits for it. It decides nothing that follows a result.
+// the process that waits for it, at once or when the executor of its Desk starts it. It
+// decides nothing that follows a result.
 package agentcmd
 
 import (
@@ -101,6 +102,10 @@ func (d Deps) now() time.Time {
 // queue instead. When ctx ends before the attempt starts, or Check fails, the command stays
 // queued for the next Run of the attempt and the error is returned. When ctx ends during
 // job.Run, the command ends failed with the outcome Interrupted and ctx's error is returned.
+//
+// Under a ctx with a Desk, Run does not claim the command: it leaves job at the desk and waits
+// until the executor has run it, ctx ends or the desk is closed. It returns ErrPaused, and the
+// command is skipped, when job's runner is paused before the attempt starts.
 func Run(ctx context.Context, d Deps, in Input, priority int, reason string, job Job) error {
 	if job.Run == nil {
 		return fmt.Errorf("run %s: the job has no Run; pass the function that runs the attempt", Key(in))
@@ -108,6 +113,12 @@ func Run(ctx context.Context, d Deps, in Input, priority int, reason string, job
 	id, err := queue(ctx, d, in, priority, reason)
 	if err != nil {
 		return err
+	}
+	if desk := DeskFrom(ctx); desk != nil {
+		if err := desk.wait(ctx, d, id, job); err != nil {
+			return fmt.Errorf("run %s: %w", Key(in), err)
+		}
+		return nil
 	}
 	poll := d.Poll
 	if poll <= 0 {
@@ -163,6 +174,11 @@ func queue(ctx context.Context, d Deps, in Input, priority int, reason string) (
 	return id, err
 }
 
+// endedElsewhere is the error of a Run whose command c ended before its attempt started.
+func endedElsewhere(c store.Command) error {
+	return fmt.Errorf("agent command %d ended %s before it started here (%s); run the attempt again if it is still wanted", c.ID, c.State, c.Outcome)
+}
+
 // claimReady claims the command id for c when job's Check lets it start; ok is false when it
 // has to wait. A command that ended, or that another live process runs, is an error: this
 // process can no longer run it.
@@ -174,7 +190,7 @@ func claimReady(ctx context.Context, d Deps, c store.Claimer, id int64, job Job)
 	switch cur.State {
 	case store.CommandQueued, store.CommandRunning: // the claim queues a dead process's again
 	default:
-		return store.Command{}, false, fmt.Errorf("agent command %d ended %s before it started here (%s); run the attempt again if it is still wanted", id, cur.State, cur.Outcome)
+		return store.Command{}, false, endedElsewhere(cur)
 	}
 	if job.Check != nil {
 		wait, err := job.Check(ctx)
