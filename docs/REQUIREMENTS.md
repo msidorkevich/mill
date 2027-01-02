@@ -794,6 +794,9 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 - **TS5. Three layers.** Unit tests of decisions (most tests); a few integration tests per
   adapter against the real thing (git, SQLite, a forge script), whose number follows the
   adapters, not the features; end-to-end tests only for happy paths across components.
+- **TS6. Hang limit.** A hung test fails in minutes: each wait through `internal/testenv` fails after
+  3 minutes or at the test binary's deadline when that is nearer; `MILL_TEST_HANG_LIMIT` overrides
+  the 3 minutes (`0` disables it).
 
 ## 4. Non-goals for now
 
